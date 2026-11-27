@@ -82,6 +82,15 @@ Tailscale, and on the Mi8's public IPv6. A password file
 Auth on every request; without the file the panel is open. The
 password is set by the user on the Mi8 and is never stored anywhere
 else. There is no HTTPS, so the password travels in plaintext.
+  POST /api/password {"new_password": "..."} -> change the panel
+                     password from the panel UI. Validates (non-empty
+                     after stripping, at most 200 chars), writes
+                     .panel-password atomically (mode 0600) and updates
+                     the in-memory password at once, so the new password
+                     works immediately with no restart. Behind the same
+                     auth check as every other /api/* endpoint; when no
+                     password is set yet, this is also how the first
+                     password is set.
 """
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -98,7 +107,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -1188,18 +1197,23 @@ def gateway_remove(tag):
 # restart it) and shows traffic/AGH data, so it must not be exposed
 # on a public domain without a password. The password lives in a file
 # named .panel-password next to server.py, created by the user herself
-# on the Mi8 (mode 0600). It is read ONCE at startup; creating or
-# changing it requires restarting the panel. If the file does not
-# exist or is empty, the panel runs WITHOUT auth (open, as before)
-# and logs a warning. The password value is never logged, never
-# written anywhere by the server, and is compared in constant time.
-# The username is ignored — any username is accepted, only the
-# password is checked.
+# on the Mi8 (mode 0600). It is read ONCE at startup; creating it the
+# first time requires restarting the panel. Afterwards the password
+# can be changed from the panel itself (POST /api/password), which
+# rewrites the file atomically and updates the in-memory password at
+# once — no restart needed, and the new password survives restarts
+# because it is persisted in the file. If the file does not exist or
+# is empty, the panel runs WITHOUT auth (open, as before) and logs a
+# warning. The password value is never logged, never written anywhere
+# by the server except the password file itself, and is compared in
+# constant time. The username is ignored — any username is accepted,
+# only the password is checked.
 
 PANEL_PASSWORD = ""
 PANEL_PASSWORD_FILE = os.environ.get(
     "MI8_PANEL_PASSWORD_FILE", os.path.join(BASE_DIR, ".panel-password"))
 PANEL_AUTH_REALM = "mi8-dashboard"
+PANEL_PASSWORD_MAX_LEN = 200
 
 
 def load_panel_password():
@@ -1216,6 +1230,41 @@ def load_panel_password():
     else:
         print("WARNING: no .panel-password found — panel is open, "
               "create the file to enable password protection.")
+
+
+def save_panel_password(new_password):
+    """Atomically write new_password to the password file (mode 0600)
+    and update the in-memory password so it takes effect immediately.
+    Returns True on success. On any failure returns False and leaves
+    both the file and the in-memory password unchanged. The password
+    value is never logged."""
+    global PANEL_PASSWORD
+    tmp = PANEL_PASSWORD_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new_password)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, PANEL_PASSWORD_FILE)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        return False
+    PANEL_PASSWORD = new_password
+    return True
+
+
+def validate_panel_password(value):
+    """Validate a candidate new password. Returns the stripped password
+    if it is a non-empty string of at most 200 characters, else None."""
+    if not isinstance(value, str):
+        return None
+    pw = value.strip()
+    if not pw or len(pw) > PANEL_PASSWORD_MAX_LEN:
+        return None
+    return pw
 
 
 # --- HTTP server ----------------------------------------------------------
@@ -1376,6 +1425,26 @@ class Handler(BaseHTTPRequestHandler):
                              [sys.executable, os.path.join(BASE_DIR, "server.py")])
                 except Exception:
                     pass
+            return
+        if self.path == "/api/password":
+            # Change the panel password. Behind the same auth check as
+            # every other /api/* endpoint (checked at the top of
+            # do_POST): if a password is set, the caller must already
+            # be authenticated with it; if none is set, the panel is
+            # open and this sets the first password. GET is not
+            # accepted (do_GET has no /api/password branch -> 404).
+            data = self._read_json_body()
+            new_pw = data.get("new_password")
+            if new_pw is None:
+                new_pw = data.get("password")
+            new_pw = validate_panel_password(new_pw)
+            if new_pw is None:
+                self._send_json({"ok": False, "error": "bad_password"})
+                return
+            if not save_panel_password(new_pw):
+                self._send_json({"ok": False, "error": "write_failed"})
+                return
+            self._send_json({"ok": True})
             return
         if self.path == "/api/traffic":
             data = self._read_json_body()
