@@ -69,6 +69,7 @@
   .top-list li { margin: 3px 0; word-break: break-all; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   input[type="password"], input[type="text"] { flex: 1; min-width: 160px; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 14px; background: var(--card2); color: var(--text); }
+  select { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 14px; background: var(--card2); color: var(--text); }
   input::placeholder { color: var(--muted); }
   .err { color: var(--red); background: var(--red-bg); border-radius: 8px; padding: 8px 10px; font-size: 13px; margin: 8px 0; }
   .ok { color: var(--green); }
@@ -111,7 +112,7 @@
     .stat-grid .stat:last-child { grid-column: span 2; }
     .count b, .stat b { font-size: 20px; }
     .node { flex: 1 1 100%; }
-    .row input[type="text"], .row input[type="password"] { flex: 1 1 100%; }
+    .row input[type="text"], .row input[type="password"], .row select { flex: 1 1 100%; }
     .row button { flex: 1 1 100%; }
     table { font-size: 12px; min-width: 520px; }
     .traffic-big b { font-size: 24px; }
@@ -133,6 +134,7 @@
       <span id="updateMsg" class="muted"></span>
       <label class="toggle"><input type="checkbox" id="autoToggle" checked> 自动刷新 30 秒</label>
       <button id="refreshBtn">刷新</button>
+      <button id="logoutBtn" style="display:none">退出登录</button>
     </div>
   </div>
 </header>
@@ -172,6 +174,13 @@
     <div class="counts" id="countList"></div>
     <h3 style="font-size:14px;margin:12px 0 6px">网关节点</h3>
     <div id="gwNodes"><p class="muted">加载中…</p></div>
+    <div id="gwSelectRow" style="display:none;margin:6px 0">
+      <span class="muted" id="gwSelectText"></span>
+      <button class="small" id="gwAutoBtn">恢复自动</button>
+    </div>
+    <div class="row" style="margin:6px 0">
+      <button id="gwRestartBtn">重启网关</button>
+    </div>
     <div id="gwMsg"></div>
     <h3 style="font-size:14px;margin:12px 0 6px">从订阅选节点</h3>
     <div class="row">
@@ -193,6 +202,24 @@
       <tbody id="connBody"><tr><td colspan="4" class="muted">加载中…</td></tr></tbody>
     </table>
     </div>
+  </section>
+
+  <section id="routingSection">
+    <h2>分流规则</h2>
+    <p class="muted">给指定域名设走线。规则按域名（含子域名）匹配，优先级高于默认走代理、低于内置规则（国内直连、BT 拦截、游戏直连）。</p>
+    <div class="row">
+      <input type="text" id="routeDomain" autocomplete="off" placeholder="域名，例如 example.com">
+      <select id="routeAction">
+        <option value="direct">直连</option>
+        <option value="proxy">走代理</option>
+        <option value="block">拦截</option>
+        <option value="node">指定节点</option>
+      </select>
+      <select id="routeNode" style="display:none"></select>
+      <button class="primary" id="routeAddBtn">添加规则</button>
+    </div>
+    <div id="routeMsg"></div>
+    <div id="routeList"><p class="muted">加载中…</p></div>
   </section>
 
   <section id="aghSection">
@@ -226,15 +253,34 @@
       </table>
       </div>
     </div>
+    <div class="row" style="margin-top:12px">
+      <button id="aghRestartBtn">重启 AGH</button>
+      <span class="muted">重启后等几秒再看统计。</span>
+    </div>
+    <div id="aghRestartMsg"></div>
   </section>
 
-  <footer>小米8 · 192.168.5.200 · 仅限局域网访问</footer>
+  <footer>小米8 · 192.168.5.200 · 请勿公开分享面板地址</footer>
 </main>
 
 <script>
 (function () {
   var autoTimer = null;
   var aghCreds = null;
+
+  // Session auth (v1.8.0): the panel now uses a login page + session
+  // cookie instead of the browser's Basic Auth popup. If any /api/*
+  // call comes back 401 (session expired, logged out elsewhere, or
+  // the server restarted), send the browser to the login page.
+  var _nativeFetch = window.fetch.bind(window);
+  window.fetch = function (url, opts) {
+    return _nativeFetch(url, opts).then(function (r) {
+      if (r.status === 401 && String(url).indexOf("/api/") === 0) {
+        window.location.href = "/login";
+      }
+      return r;
+    });
+  };
 
   function fmtTime(s) {
     return s || "";
@@ -454,11 +500,22 @@
       box.innerHTML = "";
       if (!d.ok) {
         box.innerHTML = '<p class="muted">读不到网关配置（' + escHtml(d.error || "未知错误") + '）。</p>';
+        document.getElementById("gwSelectRow").style.display = "none";
         return;
       }
       var custom = d.custom || [];
       var inBalancer = {};
       (d.balancer || []).forEach(function (t) { inBalancer[t] = true; });
+      // Manual node selection (v1.8.0): show which node is pinned and
+      // offer 恢复自动 when in manual mode.
+      var sel = (d.selection && typeof d.selection === "object") ? d.selection : { mode: "auto", tag: null };
+      var selRow = document.getElementById("gwSelectRow");
+      if (sel.mode === "manual" && sel.tag) {
+        selRow.style.display = "";
+        document.getElementById("gwSelectText").textContent = "当前手动使用：" + sel.tag + "（不再自动均衡）";
+      } else {
+        selRow.style.display = "none";
+      }
       (d.outbounds || []).forEach(function (ob) {
         var div = document.createElement("div");
         div.className = "node gw-node";
@@ -475,6 +532,24 @@
           badge.className = "badge";
           badge.textContent = "均衡器";
           div.appendChild(badge);
+        }
+        // Manual node selection (v1.8.0): VLESS nodes get a 用这条
+        // button; the pinned node shows 当前使用 instead.
+        if (ob.protocol === "vless") {
+          if (sel.mode === "manual" && sel.tag === ob.tag) {
+            var cur = document.createElement("span");
+            cur.className = "badge";
+            cur.style.background = "var(--green-bg)";
+            cur.style.color = "var(--green)";
+            cur.textContent = "当前使用";
+            div.appendChild(cur);
+          } else {
+            var use = document.createElement("button");
+            use.className = "small";
+            use.textContent = "用这条";
+            use.addEventListener("click", function () { selectGatewayNode(ob.tag, use); });
+            div.appendChild(use);
+          }
         }
         if (custom.indexOf(ob.tag) >= 0) {
           var del = document.createElement("button");
@@ -558,6 +633,107 @@
     }).catch(function () {
       showGwMsg("连不上本机面板接口，请刷新页面重试。", true);
       loadGateway();
+    });
+  }
+
+  function selectGatewayNode(tag, btn) {
+    btn.disabled = true;
+    btn.textContent = "切换中…";
+    fetch("/api/gateway/select", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tag: tag })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d.ok) {
+        showGwMsg(d.error === "not_found" ? "选节点失败：找不到这个节点。" : "选节点失败，请重试。", true);
+        loadGateway();
+        return;
+      }
+      if (d.restarted) {
+        showGwMsg("已切换到 " + escHtml(tag) + "，网关正在重启…", false);
+      } else {
+        showGwMsg("已切换到 " + escHtml(tag) + "，网关没能自动重启，请在小米8 Termux 里运行：<pre class=\"cmd\">" + escHtml(d.restart_cmd || "") + "</pre>", false);
+      }
+      loadGateway();
+      loadProxy();
+    }).catch(function () {
+      showGwMsg("连不上本机面板接口，请刷新页面重试。", true);
+      loadGateway();
+    });
+  }
+
+  function restoreGatewayAuto(btn) {
+    btn.disabled = true;
+    btn.textContent = "恢复中…";
+    fetch("/api/gateway/auto", { method: "POST" }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      btn.textContent = "恢复自动";
+      if (!d.ok) {
+        showGwMsg("恢复自动失败，请重试。", true);
+        loadGateway();
+        return;
+      }
+      if (d.restarted) {
+        showGwMsg("已恢复自动均衡，网关正在重启…", false);
+      } else {
+        showGwMsg("已恢复自动均衡，网关没能自动重启，请在小米8 Termux 里运行：<pre class=\"cmd\">" + escHtml(d.restart_cmd || "") + "</pre>", false);
+      }
+      loadGateway();
+      loadProxy();
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "恢复自动";
+      showGwMsg("连不上本机面板接口，请刷新页面重试。", true);
+      loadGateway();
+    });
+  }
+
+  function restartGateway(btn) {
+    btn.disabled = true;
+    btn.textContent = "重启中…";
+    fetch("/api/gateway/restart", { method: "POST" }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      btn.textContent = "重启网关";
+      if (d && d.ok && d.restarted) {
+        showGwMsg("网关已重启。", false);
+      } else if (d && d.ok) {
+        showGwMsg("网关没能自动重启，请在小米8 Termux 里运行：<pre class=\"cmd\">" + escHtml(d.restart_cmd || "") + "</pre>", false);
+      } else {
+        showGwMsg("重启失败，请重试。", true);
+      }
+      loadGateway();
+      loadProxy();
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "重启网关";
+      showGwMsg("连不上本机面板接口，请刷新页面重试。", true);
+    });
+  }
+
+  function restartAgh(btn) {
+    btn.disabled = true;
+    btn.textContent = "重启中…";
+    var msg = document.getElementById("aghRestartMsg");
+    function showMsg(html, isErr) {
+      msg.innerHTML = html ? ('<div class="' + (isErr ? "err" : "ok") + '">' + html + "</div>") : "";
+    }
+    fetch("/api/agh/restart", { method: "POST" }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      btn.textContent = "重启 AGH";
+      if (d && d.ok && d.restarted) {
+        showMsg("AGH 已重启，稍等几秒再刷新。", false);
+      } else if (d && d.ok) {
+        showMsg("AGH 没能自动重启，请在小米8 Termux 里运行：<pre class=\"cmd\">" + escHtml(d.restart_cmd || "") + "</pre>", false);
+      } else {
+        showMsg("重启失败，请重试。", true);
+      }
+      // AGH takes a few seconds to come back — refresh its stats
+      // after a short delay so the user sees it recover.
+      setTimeout(function () { aghFetch(); }, 5000);
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "重启 AGH";
+      showMsg("连不上本机面板接口，请刷新页面重试。", true);
     });
   }
 
@@ -859,6 +1035,130 @@
     });
   }
 
+  // Routing (split) rules: custom domain -> direct / proxy / block / node.
+  var routeRules = [];
+  function actionLabel(a) {
+    if (a === "direct") return "直连";
+    if (a === "proxy") return "走代理";
+    if (a === "block") return "拦截";
+    if (a === "node") return "指定节点";
+    return a || "-";
+  }
+  function showRouteMsg(html, isErr) {
+    var m = document.getElementById("routeMsg");
+    m.innerHTML = html ? ('<div class="' + (isErr ? "err" : "ok") + '">' + html + "</div>") : "";
+  }
+  function loadRouting() {
+    return fetch("/api/routing").then(function (r) { return r.json(); }).then(function (d) {
+      var box = document.getElementById("routeList");
+      if (!d.ok) {
+        box.innerHTML = '<p class="muted">读不到分流规则。</p>';
+        return;
+      }
+      routeRules = d.rules || [];
+      // Populate the node dropdown from the gateway VLESS tags.
+      var nodeSel = document.getElementById("routeNode");
+      var cur = nodeSel.value;
+      nodeSel.innerHTML = "";
+      (d.nodes || []).forEach(function (t) {
+        var opt = document.createElement("option");
+        opt.value = t; opt.textContent = t;
+        nodeSel.appendChild(opt);
+      });
+      if (cur) nodeSel.value = cur;
+      box.innerHTML = "";
+      if (!routeRules.length) {
+        box.innerHTML = '<p class="muted">还没有自定义分流规则。</p>';
+        return;
+      }
+      routeRules.forEach(function (r) {
+        var div = document.createElement("div");
+        div.className = "node gw-node";
+        var grow = document.createElement("div");
+        grow.className = "grow";
+        var b = document.createElement("b"); b.textContent = r.domain || "-";
+        grow.appendChild(b);
+        var s1 = document.createElement("div");
+        s1.textContent = actionLabel(r.action) + (r.action === "node" && r.node_tag ? " · " + r.node_tag : "");
+        grow.appendChild(s1);
+        div.appendChild(grow);
+        var del = document.createElement("button");
+        del.className = "small danger";
+        del.textContent = "删除";
+        del.addEventListener("click", function () { removeRoutingRule(r.id, del); });
+        div.appendChild(del);
+        box.appendChild(div);
+      });
+    }).catch(function () {
+      document.getElementById("routeList").innerHTML = '<p class="muted">连不上本机面板接口。</p>';
+    });
+  }
+  function addRoutingRule() {
+    var domain = document.getElementById("routeDomain").value.trim();
+    var action = document.getElementById("routeAction").value;
+    var nodeTag = document.getElementById("routeNode").value;
+    var btn = document.getElementById("routeAddBtn");
+    if (!domain) { showRouteMsg("请先输入域名。", true); return; }
+    if (action === "node" && !nodeTag) { showRouteMsg("指定节点需要先选一个节点。", true); return; }
+    btn.disabled = true;
+    btn.textContent = "添加中…";
+    showRouteMsg("", false);
+    fetch("/api/routing/add", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ domain: domain, action: action, node_tag: nodeTag })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      btn.textContent = "添加规则";
+      if (!d.ok) {
+        var m = d.error === "duplicate" ? "这个域名已经有一条规则了。" :
+                d.error === "config_invalid" ? "添加失败：网关配置校验不过。" + (d.detail ? "（" + escHtml(d.detail) + "）" : "") :
+                d.error === "bad_request" ? "域名或节点不对，请检查。" :
+                "添加失败，请重试。";
+        showRouteMsg(m, true);
+        return;
+      }
+      document.getElementById("routeDomain").value = "";
+      if (d.restarted) {
+        showRouteMsg("已添加规则 " + escHtml(domain) + "，网关正在重启…", false);
+      } else {
+        showRouteMsg("已添加规则 " + escHtml(domain) + "，网关没能自动重启，请在小米8 Termux 里运行：<pre class=\"cmd\">" + escHtml(d.restart_cmd || "") + "</pre>", false);
+      }
+      loadRouting();
+      loadProxy();
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "添加规则";
+      showRouteMsg("连不上本机面板接口，请刷新页面重试。", true);
+    });
+  }
+  function removeRoutingRule(id, btn) {
+    if (!window.confirm("确定删除这条分流规则吗？")) return;
+    btn.disabled = true;
+    btn.textContent = "删除中…";
+    fetch("/api/routing/remove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: id })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d.ok) {
+        showRouteMsg("删除失败，请重试。", true);
+        loadRouting();
+        return;
+      }
+      if (d.restarted) {
+        showRouteMsg("已删除规则，网关正在重启…", false);
+      } else {
+        showRouteMsg("已删除规则，网关没能自动重启，请在小米8 Termux 里运行：<pre class=\"cmd\">" + escHtml(d.restart_cmd || "") + "</pre>", false);
+      }
+      loadRouting();
+      loadProxy();
+    }).catch(function () {
+      showRouteMsg("连不上本机面板接口，请刷新页面重试。", true);
+      loadRouting();
+    });
+  }
+
   function refreshAll() {
     var p1 = loadProxy();
     var p2 = aghFetch();
@@ -888,6 +1188,8 @@
       if (d && d.version) {
         document.getElementById("versionLabel").textContent = "v" + d.version;
       }
+      // Hide the logout button when the panel has no password (open).
+      document.getElementById("logoutBtn").style.display = (d && d.auth) ? "" : "none";
     }).catch(function () {});
   }
 
@@ -923,8 +1225,7 @@
       if (d && d.ok) {
         document.getElementById("pwNew").value = "";
         document.getElementById("pwConfirm").value = "";
-        showMsg("密码已改好，下次打开面板要用新密码登录。页面 3 秒后刷新，浏览器会请你用新密码登录。", false);
-        setTimeout(function () { window.location.reload(); }, 3000);
+        showMsg("密码已改好，下次登录要用新密码；你现在不用重新登录。", false);
       } else if (d && d.error === "bad_password") {
         showMsg("密码不符合要求（不能为空，最多 200 个字符）。", true);
       } else if (d && d.error === "write_failed") {
@@ -940,6 +1241,32 @@
   }
 
   document.getElementById("pwBtn").addEventListener("click", changePanelPassword);
+
+  document.getElementById("logoutBtn").addEventListener("click", function () {
+    fetch("/api/logout", { method: "POST" }).then(function () {
+      window.location.href = "/login";
+    }).catch(function () {
+      window.location.href = "/login";
+    });
+  });
+
+  document.getElementById("gwAutoBtn").addEventListener("click", function () {
+    restoreGatewayAuto(this);
+  });
+
+  document.getElementById("gwRestartBtn").addEventListener("click", function () {
+    restartGateway(this);
+  });
+
+  document.getElementById("aghRestartBtn").addEventListener("click", function () {
+    restartAgh(this);
+  });
+
+  document.getElementById("routeAction").addEventListener("change", function () {
+    document.getElementById("routeNode").style.display =
+      (this.value === "node") ? "" : "none";
+  });
+  document.getElementById("routeAddBtn").addEventListener("click", addRoutingRule);
 
   document.getElementById("updateBtn").addEventListener("click", function () {
     var btn = document.getElementById("updateBtn");
@@ -1068,6 +1395,7 @@
 
   loadVersion();
   refreshAll();
+  loadRouting();
   startAuto();
 })();
 </script>

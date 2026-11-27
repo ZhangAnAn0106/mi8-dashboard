@@ -78,10 +78,42 @@ Then open http://192.168.5.200:8080 in a browser on the LAN.
 Public access (see PUBLIC_ACCESS.md): the server binds dual-stack
 (:: port 8080, IPv4+IPv6), so it is reachable on the LAN, via
 Tailscale, and on the Mi8's public IPv6. A password file
-.panel-password (mode 0600, in this directory) enables HTTP Basic
-Auth on every request; without the file the panel is open. The
-password is set by the user on the Mi8 and is never stored anywhere
-else. There is no HTTPS, so the password travels in plaintext.
+.panel-password (mode 0600, in this directory) enables password
+protection; without the file the panel is open. The password is set
+by the user on the Mi8 and is never stored anywhere else. There is
+no HTTPS, so the password travels in plaintext.
+  GET /login / POST /api/login / POST /api/logout -> session-cookie
+                     auth (v1.8.0, replaces the browser's native Basic
+                     Auth popup). A successful login sets an HttpOnly
+                     mi8_session cookie; sessions live only in memory
+                     (a restart logs everyone out). /api/* without a
+                     valid session returns 401 {"ok": false, "error":
+                     "unauthorized"}; page loads redirect (302) to
+                     /login. POST /api/password still works behind the
+                     session check and keeps the caller's session valid.
+  GET /api/gateway  -> also returns selection {"mode": "auto"|"manual",
+                     "tag": <tag or null>}.
+  POST /api/gateway/select {"tag": "..."} -> pin the gateway to one
+                     node (balancer + observatory selectors become
+                     just that tag). POST /api/gateway/auto -> restore
+                     automatic leastPing balancing over all VLESS
+                     nodes. The selection is recorded in
+                     gateway-selection.json. gateway_add respects a
+                     manual pin (new nodes do not join the selectors);
+                     gateway_remove of the pinned node falls back to
+                     auto. POST /api/gateway/restart -> restart the
+                     gateway Xray (same su path). POST /api/agh/restart
+                     -> restart AdGuard Home (kill the process and its
+                     keep-alive loop, then start a fresh agh.sh).
+  GET /api/routing  -> panel routing rules + VLESS node tags.
+  POST /api/routing/add {"domain": "...", "action": "direct"|"proxy"|
+                     "block"|"node", "node_tag": "..."} -> add a
+                     domain rule (domain:<d> matches the domain and
+                     its subdomains). POST /api/routing/remove
+                     {"id": "..."} -> remove one. Panel rules carry
+                     "panel_rule": true (ignored by Xray), sit after
+                     the built-in rules and before the catch-all, and
+                     are persisted in panel-routing.json.
   POST /api/password {"new_password": "..."} -> change the panel
                      password from the panel UI. Validates (non-empty
                      after stripping, at most 200 chars), writes
@@ -99,6 +131,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import socket
 import sys
 import threading
@@ -107,7 +140,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.7.2"
+VERSION = "1.8.0"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -147,6 +180,14 @@ CUSTOM_NODES_FILE = os.environ.get(
     "MI8_CUSTOM_NODES", os.path.join(BASE_DIR, "custom-nodes.json"))
 GW_RESTART_CMD = os.environ.get(
     "MI8_GW_RESTART", "su -c 'sh /data/data/com.termux/files/home/restart-gw.sh'")
+# Restarting AGH means killing the AdGuardHome process AND its
+# keep-alive loop, waiting a moment, then starting a fresh agh.sh
+# (the same command setup-agh-proxy.sh prints). AGH takes a few
+# seconds to come back; the caller reports only whether the command
+# ran, and the panel refreshes the AGH section afterwards.
+AGH_RESTART_CMD = os.environ.get(
+    "MI8_AGH_RESTART",
+    "su -c 'pkill -f AdGuardHome; pkill -f \"service.d/agh.sh\"; sleep 1; sh /data/adb/service.d/agh.sh'")
 BUILTIN_TAGS = {"日本-AWS01", "日本-东京02"}
 
 # --- gw.log parsing -------------------------------------------------------
@@ -1059,6 +1100,23 @@ def _restart_gateway():
         return False
 
 
+def restart_agh():
+    """Restart AdGuard Home via AGH_RESTART_CMD. Returns the usual
+    restarted/restart_cmd payload. Never blocks waiting for AGH to
+    come back — the panel refreshes the AGH section afterwards."""
+    import subprocess
+    try:
+        r = subprocess.run(AGH_RESTART_CMD, shell=True,
+                           capture_output=True, text=True, timeout=20)
+        ok = r.returncode == 0
+    except Exception:
+        ok = False
+    payload = {"ok": True, "restarted": ok}
+    if not ok:
+        payload["restart_cmd"] = AGH_RESTART_CMD
+    return payload
+
+
 def _balancer_selectors(cfg):
     """Selector lists in routing.balancers (usually one balancer)."""
     selectors = []
@@ -1155,7 +1213,8 @@ def read_gateway():
             if t not in balancer:
                 balancer.append(t)
     return {"ok": True, "outbounds": outbounds, "balancer": balancer,
-            "custom": _load_custom_tags()}
+            "custom": _load_custom_tags(),
+            "selection": _load_gateway_selection(cfg)}
 
 
 def gateway_add(node):
@@ -1169,12 +1228,16 @@ def gateway_add(node):
                 if isinstance(o, dict)}
     tag = unique_tag(sanitize_tag(node.get("name", "")) or "自定义节点", existing)
     cfg.setdefault("outbounds", []).append(build_vless_outbound(node, tag))
-    for sel in _balancer_selectors(cfg):
-        if tag not in sel:
-            sel.append(tag)
-    for sel in _observatory_selectors(cfg):
-        if tag not in sel:
-            sel.append(tag)
+    # If the gateway is pinned to one node (manual mode), a newly added
+    # node must NOT join the balancer selectors — that would break the
+    # pin. It is still added as an outbound and tracked as custom.
+    if _load_gateway_selection(cfg)["mode"] == "auto":
+        for sel in _balancer_selectors(cfg):
+            if tag not in sel:
+                sel.append(tag)
+        for sel in _observatory_selectors(cfg):
+            if tag not in sel:
+                sel.append(tag)
     ok, detail = _write_gw_config_validated(cfg)
     if not ok:
         return {"ok": False, "error": "config_invalid", "detail": detail}
@@ -1200,6 +1263,11 @@ def gateway_remove(tag):
     cfg = _load_gw_config()
     if cfg is None:
         return {"ok": False, "error": "config_unreadable"}
+    # Capture the selection BEFORE touching the selectors: if this tag
+    # is the pinned one, removing it must fall back to auto balancing
+    # over the remaining VLESS nodes.
+    sel = _load_gateway_selection(cfg)
+    was_pinned = (sel["mode"] == "manual" and sel["tag"] == tag)
     before = len(cfg.get("outbounds") or [])
     cfg["outbounds"] = [o for o in (cfg.get("outbounds") or [])
                         if not (isinstance(o, dict) and o.get("tag") == tag)]
@@ -1211,6 +1279,9 @@ def gateway_remove(tag):
     for sel in _observatory_selectors(cfg):
         if tag in sel:
             sel.remove(tag)
+    if was_pinned:
+        _set_selectors(cfg, _vless_tags(cfg))
+        _save_gateway_selection({"mode": "auto", "tag": None})
     ok, detail = _write_gw_config_validated(cfg)
     if not ok:
         return {"ok": False, "error": "config_invalid", "detail": detail}
@@ -1222,7 +1293,292 @@ def gateway_remove(tag):
     return payload
 
 
-# --- Panel password (HTTP Basic Auth) --------------------------------------
+# --- Gateway node selection (manual pin / auto) ---------------------------
+# The gateway normally balances across all VLESS nodes with leastPing.
+# The panel can pin it to a single node (manual) or restore automatic
+# balancing. The selection is recorded in gateway-selection.json so the
+# panel can show it and so gateway_add/remove know whether a new node
+# should join the balancer selectors.
+GATEWAY_SELECTION_FILE = os.environ.get(
+    "MI8_GW_SELECTION", os.path.join(BASE_DIR, "gateway-selection.json"))
+
+
+def _vless_tags(cfg):
+    """Tags of all VLESS outbounds (the gateway's proxy nodes)."""
+    tags = []
+    for ob in cfg.get("outbounds") or []:
+        if isinstance(ob, dict) and ob.get("protocol") == "vless":
+            t = ob.get("tag")
+            if t and t not in tags:
+                tags.append(str(t))
+    return tags
+
+
+def _set_selectors(cfg, tags):
+    """Set every balancer selector and observatory selector to tags."""
+    for sel in _balancer_selectors(cfg):
+        sel[:] = list(tags)
+    for sel in _observatory_selectors(cfg):
+        sel[:] = list(tags)
+
+
+def _load_gateway_selection(cfg=None):
+    """Current selection. The file is the source of truth; if it is
+    missing, infer it from the config (a single-tag balancer selector
+    means manual, anything else means auto)."""
+    try:
+        with open(GATEWAY_SELECTION_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("mode") in ("auto", "manual"):
+            return {"mode": data["mode"],
+                    "tag": data.get("tag") if data["mode"] == "manual" else None}
+    except Exception:
+        pass
+    if cfg is not None:
+        sels = _balancer_selectors(cfg)
+        if sels and len(sels[0]) == 1:
+            return {"mode": "manual", "tag": sels[0][0]}
+    return {"mode": "auto", "tag": None}
+
+
+def _save_gateway_selection(sel):
+    try:
+        with open(GATEWAY_SELECTION_FILE, "w", encoding="utf-8") as f:
+            json.dump(sel, f, ensure_ascii=False)
+        return True
+    except Exception:
+        return False
+
+
+def gateway_select(tag):
+    """Pin the gateway to one node: balancer + observatory selectors
+    become just that tag. Returns the usual restarted/restart_cmd
+    payload."""
+    if not isinstance(tag, str) or not tag:
+        return {"ok": False, "error": "not_found"}
+    cfg = _load_gw_config()
+    if cfg is None:
+        return {"ok": False, "error": "config_unreadable"}
+    existing = {str(o.get("tag")) for o in cfg.get("outbounds") or []
+                if isinstance(o, dict)}
+    if tag not in existing:
+        return {"ok": False, "error": "not_found"}
+    _set_selectors(cfg, [tag])
+    ok, detail = _write_gw_config_validated(cfg)
+    if not ok:
+        return {"ok": False, "error": "config_invalid", "detail": detail}
+    _save_gateway_selection({"mode": "manual", "tag": tag})
+    restarted = _restart_gateway()
+    payload = {"ok": True, "tag": tag, "restarted": restarted}
+    if not restarted:
+        payload["restart_cmd"] = GW_RESTART_CMD
+    return payload
+
+
+def gateway_auto():
+    """Restore automatic balancing across all VLESS nodes."""
+    cfg = _load_gw_config()
+    if cfg is None:
+        return {"ok": False, "error": "config_unreadable"}
+    tags = _vless_tags(cfg)
+    _set_selectors(cfg, tags)
+    ok, detail = _write_gw_config_validated(cfg)
+    if not ok:
+        return {"ok": False, "error": "config_invalid", "detail": detail}
+    _save_gateway_selection({"mode": "auto", "tag": None})
+    restarted = _restart_gateway()
+    payload = {"ok": True, "restarted": restarted}
+    if not restarted:
+        payload["restart_cmd"] = GW_RESTART_CMD
+    return payload
+
+
+# --- Panel routing (split) rules ------------------------------------------
+# Custom routing rules managed from the panel. Each panel rule is a
+# field rule in routing.rules carrying the marker "panel_rule": true
+# (Xray ignores unknown keys in a rule — verified with xray -test on
+# v26.11.9). Panel rules are inserted AFTER the built-in rules and
+# BEFORE the final catch-all balancer rule, so built-ins keep priority
+# and the panel rules beat the catch-all. The rule list is also
+# persisted in panel-routing.json (the source of truth for display
+# and recovery); routing.rules in the config is rebuilt from it on
+# every add/remove.
+PANEL_ROUTING_FILE = os.environ.get(
+    "MI8_PANEL_ROUTING", os.path.join(BASE_DIR, "panel-routing.json"))
+ROUTING_ACTIONS = ("direct", "proxy", "block", "node")
+DOMAIN_RE = re.compile(
+    r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)"
+    r"(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*$")
+
+
+def _load_panel_rules(cfg=None):
+    """Panel rules from panel-routing.json. If the file is missing,
+    reconstruct from the panel-marked rules in the config."""
+    try:
+        with open(PANEL_ROUTING_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return [r for r in data if isinstance(r, dict)]
+    except Exception:
+        pass
+    rules = []
+    if cfg is not None:
+        routing = cfg.get("routing") or {}
+        for r in routing.get("rules") or []:
+            if not isinstance(r, dict) or not r.get("panel_rule"):
+                continue
+            domains = r.get("domain") or []
+            if not domains:
+                continue
+            d = str(domains[0])
+            if d.startswith("domain:"):
+                d = d[len("domain:"):]
+            action = "proxy"
+            node_tag = None
+            if r.get("outboundTag") == "direct":
+                action = "direct"
+            elif r.get("outboundTag") == "blocked":
+                action = "block"
+            elif r.get("balancerTag") == "balancer":
+                action = "proxy"
+            elif r.get("outboundTag"):
+                action = "node"
+                node_tag = r.get("outboundTag")
+            import hashlib
+            rid = "r" + hashlib.md5(d.encode("utf-8")).hexdigest()[:10]
+            rule = {"id": rid, "domain": d, "action": action}
+            if node_tag:
+                rule["node_tag"] = node_tag
+            rules.append(rule)
+    return rules
+
+
+def _save_panel_rules(rules):
+    try:
+        with open(PANEL_ROUTING_FILE, "w", encoding="utf-8") as f:
+            json.dump(rules, f, ensure_ascii=False)
+        return True
+    except Exception:
+        return False
+
+
+def _build_panel_xray_rule(rule):
+    """Map a panel rule to its Xray routing-rule dict. The domain is
+    written as domain:<d>, which in Xray matches the domain AND its
+    subdomains."""
+    base = {"type": "field", "domain": ["domain:" + rule["domain"]],
+            "panel_rule": True}
+    if rule["action"] == "direct":
+        base["outboundTag"] = "direct"
+    elif rule["action"] == "block":
+        base["outboundTag"] = "blocked"
+    elif rule["action"] == "proxy":
+        base["balancerTag"] = "balancer"
+    elif rule["action"] == "node":
+        base["outboundTag"] = rule["node_tag"]
+    return base
+
+
+def _rebuild_panel_rules_in_config(cfg, panel_rules):
+    """Drop every panel-marked rule from routing.rules, then insert the
+    current panel rules right before the catch-all balancer rule (so
+    they sit after the built-ins and before the catch-all)."""
+    routing = cfg.setdefault("routing", {})
+    rules = routing.get("rules") or []
+    rules = [r for r in rules
+             if not (isinstance(r, dict) and r.get("panel_rule"))]
+    xray_rules = [_build_panel_xray_rule(r) for r in panel_rules]
+    # Find the catch-all: the rule that hands traffic to the balancer.
+    idx = None
+    for i, r in enumerate(rules):
+        if isinstance(r, dict) and r.get("balancerTag") == "balancer":
+            idx = i
+            break
+    if idx is None:
+        rules.extend(xray_rules)
+    else:
+        rules[idx:idx] = xray_rules
+    routing["rules"] = rules
+
+
+def _validate_domain(domain):
+    """Bare hostname, no wildcards, max 253 chars. Returns the
+    lowercased domain or None."""
+    if not isinstance(domain, str):
+        return None
+    d = domain.strip().lower()
+    if not d or len(d) > 253:
+        return None
+    if not DOMAIN_RE.match(d):
+        return None
+    return d
+
+
+def read_routing():
+    """Panel routing rules + the VLESS node tags for the node dropdown."""
+    cfg = _load_gw_config()
+    rules = _load_panel_rules(cfg)
+    nodes = _vless_tags(cfg) if cfg is not None else []
+    return {"ok": True, "rules": rules, "nodes": nodes}
+
+
+def routing_add(domain, action, node_tag):
+    """Add one panel routing rule. Returns the usual restarted payload."""
+    d = _validate_domain(domain)
+    if d is None or action not in ROUTING_ACTIONS:
+        return {"ok": False, "error": "bad_request"}
+    if action == "node" and (not isinstance(node_tag, str) or not node_tag):
+        return {"ok": False, "error": "bad_request"}
+    cfg = _load_gw_config()
+    if cfg is None:
+        return {"ok": False, "error": "config_unreadable"}
+    if action == "node":
+        if node_tag not in _vless_tags(cfg):
+            return {"ok": False, "error": "bad_request"}
+    rules = _load_panel_rules(cfg)
+    for r in rules:
+        if str(r.get("domain", "")).lower() == d:
+            return {"ok": False, "error": "duplicate"}
+    rule = {"id": "r" + secrets.token_hex(6), "domain": d, "action": action}
+    if action == "node":
+        rule["node_tag"] = node_tag
+    rules.append(rule)
+    _rebuild_panel_rules_in_config(cfg, rules)
+    ok, detail = _write_gw_config_validated(cfg)
+    if not ok:
+        return {"ok": False, "error": "config_invalid", "detail": detail}
+    _save_panel_rules(rules)
+    restarted = _restart_gateway()
+    payload = {"ok": True, "rule": rule, "restarted": restarted}
+    if not restarted:
+        payload["restart_cmd"] = GW_RESTART_CMD
+    return payload
+
+
+def routing_remove(rule_id):
+    """Remove one panel routing rule by id."""
+    if not isinstance(rule_id, str) or not rule_id:
+        return {"ok": False, "error": "not_found"}
+    cfg = _load_gw_config()
+    if cfg is None:
+        return {"ok": False, "error": "config_unreadable"}
+    rules = _load_panel_rules(cfg)
+    kept = [r for r in rules if r.get("id") != rule_id]
+    if len(kept) == len(rules):
+        return {"ok": False, "error": "not_found"}
+    _rebuild_panel_rules_in_config(cfg, kept)
+    ok, detail = _write_gw_config_validated(cfg)
+    if not ok:
+        return {"ok": False, "error": "config_invalid", "detail": detail}
+    _save_panel_rules(kept)
+    restarted = _restart_gateway()
+    payload = {"ok": True, "restarted": restarted}
+    if not restarted:
+        payload["restart_cmd"] = GW_RESTART_CMD
+    return payload
+
+
+# --- Panel password (session-cookie auth since v1.8.0) ----------------------
 # The panel can MODIFY the home gateway (add/remove proxy nodes,
 # restart it) and shows traffic/AGH data, so it must not be exposed
 # on a public domain without a password. The password lives in a file
@@ -1242,7 +1598,6 @@ def gateway_remove(tag):
 PANEL_PASSWORD = ""
 PANEL_PASSWORD_FILE = os.environ.get(
     "MI8_PANEL_PASSWORD_FILE", os.path.join(BASE_DIR, ".panel-password"))
-PANEL_AUTH_REALM = "mi8-dashboard"
 PANEL_PASSWORD_MAX_LEN = 200
 
 
@@ -1297,6 +1652,120 @@ def validate_panel_password(value):
     return pw
 
 
+# --- Panel sessions (cookie auth) -----------------------------------------
+# v1.8.0 replaced the browser's native HTTP Basic Auth popup with a
+# proper login page (GET /login) and a session cookie. The password
+# source is unchanged (.panel-password, read once at startup). Sessions
+# live only in memory: restarting the panel logs everyone out. The
+# session token is a cryptographically random 32-byte hex string and
+# is never logged. There is no HTTPS, so the cookie travels in
+# plaintext — same limitation as the password itself.
+SESSION_COOKIE = "mi8_session"
+SESSIONS = set()
+SESSIONS_LOCK = threading.Lock()
+
+
+def _new_session_token():
+    """Create a random session token and register it as valid."""
+    token = secrets.token_hex(32)
+    with SESSIONS_LOCK:
+        SESSIONS.add(token)
+    return token
+
+
+def _drop_session(token):
+    """Invalidate one session token (logout)."""
+    if not token:
+        return
+    with SESSIONS_LOCK:
+        SESSIONS.discard(token)
+
+
+def _session_token_from_request(handler):
+    """Return the mi8_session cookie value if it names a valid session,
+    else None."""
+    cookie = handler.headers.get("Cookie") or ""
+    for part in cookie.split(";"):
+        part = part.strip()
+        if part.startswith(SESSION_COOKIE + "="):
+            token = part[len(SESSION_COOKIE) + 1:].strip()
+            if token:
+                with SESSIONS_LOCK:
+                    if token in SESSIONS:
+                        return token
+    return None
+
+
+# Standalone login page (same dark theme as the panel, Chinese).
+# Served at GET /login; posts the password to POST /api/login.
+LOGIN_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · 小米8 监控面板</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #0f172a; color: #e2e8f0; font-size: 15px; line-height: 1.5; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .card { width: 100%; max-width: 360px; background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 24px 20px; box-shadow: 0 2px 10px rgba(0, 0, 0, .35); }
+  h1 { margin: 0 0 4px; font-size: 18px; }
+  p { margin: 0 0 16px; font-size: 13px; color: #94a3b8; }
+  input[type="password"] { width: 100%; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px; font-size: 15px; background: #273449; color: #e2e8f0; margin-bottom: 12px; }
+  button { width: 100%; border: 1px solid #0284c7; background: #0284c7; color: #fff; border-radius: 8px; padding: 10px 12px; font-size: 15px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .err { color: #f87171; background: rgba(248, 113, 113, .15); border-radius: 8px; padding: 8px 10px; font-size: 13px; margin-top: 12px; display: none; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>小米8 监控面板</h1>
+  <p>请输入面板密码登录。</p>
+  <input type="password" id="pw" autocomplete="current-password" placeholder="面板密码" autofocus>
+  <button id="loginBtn">登录</button>
+  <div class="err" id="err"></div>
+</div>
+<script>
+(function () {
+  var pw = document.getElementById("pw");
+  var btn = document.getElementById("loginBtn");
+  var err = document.getElementById("err");
+  function doLogin() {
+    var v = pw.value;
+    if (!v) { err.style.display = "block"; err.textContent = "请先输入密码。"; return; }
+    btn.disabled = true;
+    btn.textContent = "登录中…";
+    err.style.display = "none";
+    fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: v })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.ok) {
+        window.location.href = "/";
+      } else {
+        btn.disabled = false;
+        btn.textContent = "登录";
+        err.style.display = "block";
+        err.textContent = "密码不对，请重试。";
+        pw.value = "";
+        pw.focus();
+      }
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "登录";
+      err.style.display = "block";
+      err.textContent = "连不上本机面板接口，请刷新页面重试。";
+    });
+  }
+  btn.addEventListener("click", doLogin);
+  pw.addEventListener("keydown", function (e) { if (e.key === "Enter") doLogin(); });
+})();
+</script>
+</body>
+</html>
+"""
+
+
 # --- HTTP server ----------------------------------------------------------
 
 class DualStackHTTPServer(ThreadingHTTPServer):
@@ -1320,40 +1789,45 @@ class Handler(BaseHTTPRequestHandler):
         pass  # keep the console quiet
 
     def _require_auth(self):
-        """HTTP Basic Auth for the panel password. Returns True if the
-        request may proceed. Sends 401 and returns False otherwise.
-        When no password is configured, everything passes through."""
+        """Session-cookie auth for the panel password. Returns True if
+        the request may proceed. When no password is configured,
+        everything passes through (open panel). Otherwise the request
+        must carry a valid mi8_session cookie. For /api/* requests a
+        missing/invalid session gets 401 JSON; for page loads it gets
+        a 302 redirect to /login. The login/logout endpoints are
+        handled before this check and are never blocked by it."""
         if not PANEL_PASSWORD:
             return True
-        auth = self.headers.get("Authorization") or ""
-        if auth.startswith("Basic "):
-            try:
-                decoded = base64.b64decode(
-                    auth[6:].strip()).decode("utf-8", "replace")
-            except Exception:
-                decoded = ""
-            if ":" in decoded:
-                _, provided = decoded.split(":", 1)
-                if hmac.compare_digest(provided, PANEL_PASSWORD):
-                    return True
-        body = "需要密码".encode("utf-8")
-        self.send_response(401)
-        self.send_header("WWW-Authenticate",
-                         'Basic realm="%s"' % PANEL_AUTH_REALM)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        try:
-            self.wfile.write(body)
-        except Exception:
-            pass
+        if _session_token_from_request(self) is not None:
+            return True
+        if self.path.startswith("/api/"):
+            self._send_json({"ok": False, "error": "unauthorized"}, code=401)
+        else:
+            self._send_redirect("/login")
         return False
 
-    def _send_json(self, obj, code=200):
+    def _send_redirect(self, location):
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _send_login_html(self):
+        body = LOGIN_HTML.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_json(self, obj, code=200, extra=None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if extra:
+            for name, value in extra:
+                self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -1378,13 +1852,23 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):
+        if self.path == "/login" or self.path.startswith("/login?"):
+            # Login page. If no password is set, or the visitor is
+            # already logged in, the login page is pointless — send
+            # them straight to the panel.
+            if not PANEL_PASSWORD or _session_token_from_request(self) is not None:
+                self._send_redirect("/")
+                return
+            self._send_login_html()
+            return
         if not self._require_auth():
             return
         if self.path == "/" or self.path.startswith("/index.html"):
             self._send_html()
             return
         if self.path == "/api/version":
-            self._send_json({"version": VERSION})
+            self._send_json({"version": VERSION,
+                             "auth": bool(PANEL_PASSWORD)})
             return
         if self.path == "/api/time":
             self._send_json(_server_time())
@@ -1394,6 +1878,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/gateway":
             self._send_json(read_gateway())
+            return
+        if self.path == "/api/routing":
+            self._send_json(read_routing())
             return
         if self.path.startswith("/api/nodes"):
             # Subscription URL via query string: ?sub=<url-encoded>
@@ -1434,6 +1921,33 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        if self.path == "/api/login":
+            # Log in: check the password, mint a session cookie.
+            # Never log the password or the token.
+            data = self._read_json_body()
+            provided = data.get("password", "")
+            if not PANEL_PASSWORD:
+                # No password configured — the panel is open; login is
+                # a no-op success (the login page redirects away anyway).
+                self._send_json({"ok": True})
+                return
+            if (isinstance(provided, str)
+                    and hmac.compare_digest(provided, PANEL_PASSWORD)):
+                token = _new_session_token()
+                cookie = ("%s=%s; HttpOnly; Path=/; SameSite=Lax"
+                          % (SESSION_COOKIE, token))
+                self._send_json({"ok": True},
+                                extra=[("Set-Cookie", cookie)])
+            else:
+                self._send_json({"ok": False, "error": "bad_password"})
+            return
+        if self.path == "/api/logout":
+            # Log out: drop this session and clear the cookie.
+            _drop_session(_session_token_from_request(self))
+            clear = ("%s=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0"
+                     % SESSION_COOKIE)
+            self._send_json({"ok": True}, extra=[("Set-Cookie", clear)])
+            return
         if not self._require_auth():
             return
         if self.path == "/api/update":
@@ -1543,6 +2057,33 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/gateway/remove":
             data = self._read_json_body()
             self._send_json(gateway_remove(data.get("tag", "")))
+            return
+        if self.path == "/api/gateway/select":
+            data = self._read_json_body()
+            self._send_json(gateway_select(data.get("tag", "")))
+            return
+        if self.path == "/api/gateway/auto":
+            self._send_json(gateway_auto())
+            return
+        if self.path == "/api/gateway/restart":
+            restarted = _restart_gateway()
+            payload = {"ok": True, "restarted": restarted}
+            if not restarted:
+                payload["restart_cmd"] = GW_RESTART_CMD
+            self._send_json(payload)
+            return
+        if self.path == "/api/agh/restart":
+            self._send_json(restart_agh())
+            return
+        if self.path == "/api/routing/add":
+            data = self._read_json_body()
+            self._send_json(routing_add(data.get("domain", ""),
+                                        data.get("action", ""),
+                                        data.get("node_tag", "")))
+            return
+        if self.path == "/api/routing/remove":
+            data = self._read_json_body()
+            self._send_json(routing_remove(data.get("id", "")))
             return
         self.send_response(404)
         self.end_headers()
