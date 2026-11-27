@@ -78,6 +78,12 @@
   .traffic-big span { font-size: 12px; color: var(--muted); }
   .bar-wrap { height: 8px; border-radius: 999px; background: #0b1220; overflow: hidden; margin: 8px 0; }
   .bar-fill { height: 100%; border-radius: 999px; background: var(--accent); width: 0%; transition: width .3s; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--blue-bg); color: var(--blue); white-space: nowrap; }
+  button.small { padding: 4px 10px; font-size: 12px; }
+  button.danger { background: var(--red-bg); border-color: #7f1d1d; color: var(--red); }
+  pre.cmd { background: #0b1220; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; margin: 8px 0; }
+  .gw-node { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .gw-node .grow { flex: 1; min-width: 140px; }
   /* Tablet (601-1024px): two-column stat grids, rate card spans full width */
   @media (min-width: 601px) and (max-width: 1024px) {
     .counts { grid-template-columns: repeat(2, 1fr); }
@@ -141,6 +147,22 @@
       <div class="muted" id="trafficDetail"></div>
     </div>
     <div class="counts" id="countList"></div>
+    <h3 style="font-size:14px;margin:12px 0 6px">网关节点</h3>
+    <div id="gwNodes"><p class="muted">加载中…</p></div>
+    <div id="gwMsg"></div>
+    <h3 style="font-size:14px;margin:12px 0 6px">从订阅选节点</h3>
+    <div class="row">
+      <input type="password" id="nodeSub" autocomplete="off" placeholder="粘贴订阅链接">
+      <button class="primary" id="fetchNodesBtn">拉取订阅节点</button>
+    </div>
+    <p class="muted">订阅链接只保存在本页浏览器的会话里（和剩余流量共用同一个）；只有点“拉取订阅节点”时才会拉取一次，自动刷新不会拉取。</p>
+    <div id="nodeListErr"></div>
+    <div id="subNodeList" class="table-wrap" style="display:none;max-height:300px">
+      <table>
+        <thead><tr><th>名称</th><th>协议</th><th>地址</th><th></th></tr></thead>
+        <tbody id="subNodeBody"></tbody>
+      </table>
+    </div>
     <div class="table-wrap">
     <table>
       <thead><tr><th>时间</th><th>来源 IP</th><th>域名</th><th>走线</th></tr></thead>
@@ -315,6 +337,209 @@
     });
   }
 
+  // Gateway nodes: list current outbounds, add/remove panel-added nodes.
+  // The subscription node list is fetched ONLY when the user presses
+  // 拉取订阅节点 — never on page load or by the 30s auto-refresh.
+  var gwState = null; // last /api/gateway response
+
+  function escHtml(s) {
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function showGwMsg(html, isErr) {
+    var m = document.getElementById("gwMsg");
+    m.innerHTML = html ? ('<div class="' + (isErr ? "err" : "ok") + '">' + html + "</div>") : "";
+  }
+
+  function loadGateway() {
+    return fetch("/api/gateway").then(function (r) { return r.json(); }).then(function (d) {
+      gwState = d;
+      var box = document.getElementById("gwNodes");
+      box.innerHTML = "";
+      if (!d.ok) {
+        box.innerHTML = '<p class="muted">读不到网关配置（' + escHtml(d.error || "未知错误") + '）。</p>';
+        return;
+      }
+      var custom = d.custom || [];
+      var inBalancer = {};
+      (d.balancer || []).forEach(function (t) { inBalancer[t] = true; });
+      (d.outbounds || []).forEach(function (ob) {
+        var div = document.createElement("div");
+        div.className = "node gw-node";
+        var grow = document.createElement("div");
+        grow.className = "grow";
+        var b = document.createElement("b"); b.textContent = ob.tag;
+        grow.appendChild(b);
+        var s1 = document.createElement("div");
+        s1.textContent = (ob.protocol || "") + (ob.address ? " · " + ob.address + (ob.port ? ":" + ob.port : "") : "");
+        grow.appendChild(s1);
+        div.appendChild(grow);
+        if (inBalancer[ob.tag]) {
+          var badge = document.createElement("span");
+          badge.className = "badge";
+          badge.textContent = "均衡器";
+          div.appendChild(badge);
+        }
+        if (custom.indexOf(ob.tag) >= 0) {
+          var del = document.createElement("button");
+          del.className = "small danger";
+          del.textContent = "删除";
+          del.addEventListener("click", function () { removeGatewayNode(ob.tag, del); });
+          div.appendChild(del);
+        } else {
+          var builtin = document.createElement("span");
+          builtin.className = "muted";
+          builtin.textContent = "内置";
+          builtin.title = "内置节点不能删除";
+          div.appendChild(builtin);
+        }
+        box.appendChild(div);
+      });
+      if (!d.outbounds || !d.outbounds.length) {
+        box.innerHTML = '<p class="muted">网关里没有出站节点。</p>';
+      }
+    }).catch(function () {
+      document.getElementById("gwNodes").innerHTML = '<p class="muted">连不上本机面板接口。</p>';
+    });
+  }
+
+  function addGatewayNode(node, btn) {
+    btn.disabled = true;
+    btn.textContent = "加入中…";
+    fetch("/api/gateway/add", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ node: node })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d.ok) {
+        btn.disabled = false;
+        btn.textContent = "加入网关";
+        var m = d.error === "config_invalid"
+          ? "加入失败：网关配置校验不过。" + (d.detail ? "（" + escHtml(d.detail) + "）" : "")
+          : d.error === "config_unreadable"
+          ? "加入失败：读不到网关配置。"
+          : "加入失败，请重试。";
+        showGwMsg(m, true);
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "已加入";
+      if (d.restarted) {
+        showGwMsg("已加入 " + escHtml(d.tag) + "，网关正在重启…", false);
+      } else {
+        showGwMsg("已加入 " + escHtml(d.tag) + "，网关没能自动重启，请在小米8 Termux 里运行：<pre class=\"cmd\">" + escHtml(d.restart_cmd || "") + "</pre>", false);
+      }
+      loadGateway();
+      loadProxy();
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "加入网关";
+      showGwMsg("连不上本机面板接口，请刷新页面重试。", true);
+    });
+  }
+
+  function removeGatewayNode(tag, btn) {
+    if (!window.confirm("确定从网关删除节点 " + tag + " 吗？")) return;
+    btn.disabled = true;
+    btn.textContent = "删除中…";
+    fetch("/api/gateway/remove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tag: tag })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d.ok) {
+        showGwMsg(d.error === "protected" ? "内置节点不能删除。" : "删除失败，请重试。", true);
+        loadGateway();
+        return;
+      }
+      if (d.restarted) {
+        showGwMsg("已删除 " + escHtml(tag) + "，网关正在重启…", false);
+      } else {
+        showGwMsg("已删除 " + escHtml(tag) + "，网关没能自动重启，请在小米8 Termux 里运行：<pre class=\"cmd\">" + escHtml(d.restart_cmd || "") + "</pre>", false);
+      }
+      loadGateway();
+      loadProxy();
+    }).catch(function () {
+      showGwMsg("连不上本机面板接口，请刷新页面重试。", true);
+      loadGateway();
+    });
+  }
+
+  function fetchSubNodes() {
+    var input = document.getElementById("nodeSub");
+    var errBox = document.getElementById("nodeListErr");
+    var listWrap = document.getElementById("subNodeList");
+    var btn = document.getElementById("fetchNodesBtn");
+    var sub = trafficSub;
+    if (!sub) {
+      sub = input.value.trim();
+      if (!sub) {
+        errBox.innerHTML = '<div class="err">请先粘贴订阅链接。</div>';
+        return;
+      }
+      trafficSub = sub;
+      try { sessionStorage.setItem("trafficSub", sub); } catch (e) {}
+      document.getElementById("trafficSub").value = sub;
+    }
+    btn.disabled = true;
+    btn.textContent = "拉取中…";
+    errBox.innerHTML = "";
+    fetch("/api/nodes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sub: sub })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      btn.textContent = "拉取订阅节点";
+      if (!d.ok) {
+        listWrap.style.display = "none";
+        errBox.innerHTML = '<div class="err">拉取订阅失败，检查小米8能不能打开订阅链接（可能需要先开小米8自己的代理）。</div>';
+        return;
+      }
+      var nodes = d.nodes || [];
+      var tb = document.getElementById("subNodeBody");
+      tb.innerHTML = "";
+      if (!nodes.length) {
+        listWrap.style.display = "none";
+        errBox.innerHTML = '<div class="err">订阅里没有 VLESS 节点。</div>';
+        return;
+      }
+      errBox.innerHTML = "";
+      listWrap.style.display = "block";
+      var joinedTag = {};
+      var joinedAddr = {};
+      if (gwState && gwState.ok) {
+        (gwState.outbounds || []).forEach(function (ob) {
+          joinedTag[ob.tag] = true;
+          if (ob.address) joinedAddr[ob.address + ":" + ob.port] = true;
+        });
+      }
+      nodes.forEach(function (n) {
+        var tr = document.createElement("tr");
+        var td1 = document.createElement("td"); td1.className = "domain"; td1.textContent = n.name || "-"; td1.title = n.name || "";
+        var td2 = document.createElement("td"); td2.textContent = "VLESS · " + (n.type || "tcp") + " · " + (n.security || "none");
+        var td3 = document.createElement("td"); td3.className = "ip"; td3.textContent = n.address + ":" + n.port;
+        var td4 = document.createElement("td");
+        var b = document.createElement("button");
+        b.className = "small primary";
+        if (joinedTag[n.tag] || joinedAddr[n.address + ":" + n.port]) {
+          b.disabled = true; b.textContent = "已加入";
+        } else {
+          b.textContent = "加入网关";
+          b.addEventListener("click", function () { addGatewayNode(n, b); });
+        }
+        td4.appendChild(b);
+        tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3); tr.appendChild(td4);
+        tb.appendChild(tr);
+      });
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "拉取订阅节点";
+      listWrap.style.display = "none";
+      errBox.innerHTML = '<div class="err">连不上本机面板接口，请刷新页面重试。</div>';
+    });
+  }
+
   function aghFetch() {
     if (!aghCreds) return Promise.resolve();
     return fetch("/api/agh", {
@@ -478,7 +703,8 @@
   function refreshAll() {
     var p1 = loadProxy();
     var p2 = aghFetch();
-    Promise.all([p1, p2]).then(function () {
+    var p3 = loadGateway();
+    Promise.all([p1, p2, p3]).then(function () {
       var now = new Date();
       document.getElementById("updated").textContent = "上次刷新：" + now.toLocaleString("zh-CN");
     });
@@ -541,6 +767,7 @@
 
   document.getElementById("refreshBtn").addEventListener("click", refreshAll);
   document.getElementById("autoToggle").addEventListener("change", startAuto);
+  document.getElementById("fetchNodesBtn").addEventListener("click", fetchSubNodes);
 
   document.getElementById("trafficBtn").addEventListener("click", function () {
     var v = document.getElementById("trafficSub").value.trim();
@@ -583,6 +810,7 @@
     if (savedSub) {
       trafficSub = savedSub;
       document.getElementById("trafficSub").value = savedSub;
+      document.getElementById("nodeSub").value = savedSub;
     }
   } catch (e) { trafficSub = null; }
 

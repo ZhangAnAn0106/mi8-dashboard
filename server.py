@@ -45,6 +45,20 @@ Endpoints:
                      (+ "already_latest": true if unchanged) or
                      {"ok": false, "error": "fetch_failed"} /
                      {"ok": false, "error": "download_invalid"}.
+  GET /api/nodes?sub=<url-encoded> / POST /api/nodes {"sub": "..."}
+                     -> fetch the airport subscription, parse VLESS links
+                     into [{name, tag, address, port, uuid, security,
+                     type, sni, fp, pbk, sid, flow, path, host}].
+                     Non-VLESS lines and malformed links are skipped.
+  GET /api/gateway  -> current gateway outbounds [{tag, protocol,
+                     address, port}] + balancer selector tags +
+                     panel-added (custom) tags.
+  POST /api/gateway/add {"node": {...}} -> append a VLESS outbound, add
+                     its tag to the balancer selector + observatory
+                     subjectSelector, validate with xray -test, then
+                     restart the gateway via su + restart-gw.sh.
+  POST /api/gateway/remove {"tag": "..."} -> remove a panel-added node.
+                     Built-in 日本-AWS01 / 日本-东京02 are protected.
 
 Run on the Mi8 (Termux):
   python3 ~/mi8-dashboard/server.py
@@ -61,7 +75,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 # Public GitHub repo holding the latest dashboard files (no secrets).
 # The parent creates repo ZhangAnAn0106/mi8-dashboard (branch main) and
@@ -79,6 +93,21 @@ NODES = [
     {"tag": "日本-AWS01", "host": "pq.aws48.yydjc.top:443", "proto": "VLESS + Reality"},
     {"tag": "日本-东京02", "host": "unamecf.xn--ghqu5fm27b67w.com:443", "proto": "VLESS + WS + TLS"},
 ]
+
+# --- Gateway nodes ----------------------------------------------------------
+# Pick a node from the airport subscription and add it to the gateway Xray.
+# The dashboard runs as the plain Termux user while the gateway Xray runs
+# as root, so restarting the gateway must go through su + restart-gw.sh;
+# if that fails the panel shows the manual restart command instead.
+# Env overrides exist only for testing on the VM; the defaults are the
+# real Mi8 paths.
+GW_CONFIG = os.environ.get("MI8_GW_CONFIG", os.path.expanduser("~/xray/config-gw.json"))
+XRAY_BIN = os.environ.get("MI8_XRAY_BIN", os.path.expanduser("~/xray/xray"))
+CUSTOM_NODES_FILE = os.environ.get(
+    "MI8_CUSTOM_NODES", os.path.join(BASE_DIR, "custom-nodes.json"))
+GW_RESTART_CMD = os.environ.get(
+    "MI8_GW_RESTART", "su -c 'sh /data/data/com.termux/files/home/restart-gw.sh'")
+BUILTIN_TAGS = {"日本-AWS01", "日本-东京02"}
 
 # --- gw.log parsing -------------------------------------------------------
 
@@ -538,6 +567,368 @@ def do_update():
                 pass
 
 
+# --- Gateway nodes ----------------------------------------------------------
+# Subscription parsing (VLESS only), gateway config read/write with
+# xray -test validation, and restart via su + restart-gw.sh.
+# The subscription URL is never logged or stored anywhere; UUIDs are
+# never logged either. Panel-added node tags are tracked in
+# custom-nodes.json (a plain list of tags) next to server.py; the two
+# built-in Japan nodes can never be removed or edited from the panel.
+
+UUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def sanitize_tag(name):
+    """Strip everything except letters/digits/Chinese/-/_; cap at 40 chars."""
+    tag = re.sub(r"[^\w\-]", "", name or "", flags=re.UNICODE)
+    return tag[:40]
+
+
+def unique_tag(base, existing):
+    """Make a tag unique among existing outbound tags (suffix -2, -3, ...)."""
+    tag = base or "自定义节点"
+    tag = tag[:40]
+    if tag not in existing:
+        return tag
+    i = 2
+    while True:
+        suffix = "-%d" % i
+        cand = tag[:40 - len(suffix)] + suffix
+        if cand not in existing:
+            return cand
+        i += 1
+
+
+def parse_vless_link(line):
+    """Parse one vless:// link into a node dict, or None if not VLESS
+    or malformed. Supports Reality (security=reality) and WS+TLS."""
+    from urllib.parse import urlparse, parse_qs, unquote
+    line = (line or "").strip()
+    if not line.startswith("vless://"):
+        return None
+    try:
+        u = urlparse(line)
+        uid = unquote(u.username or "")
+        address = u.hostname or ""
+        port = u.port or 443
+    except Exception:
+        return None
+    if not UUID_RE.fullmatch(uid or ""):
+        return None
+    if not address or not (1 <= port <= 65535):
+        return None
+    q = parse_qs(u.query, keep_blank_values=True)
+
+    def q1(key, default=""):
+        v = q.get(key)
+        return v[0] if v else default
+
+    name = unquote(u.fragment or "") or address
+    return {
+        "name": name,
+        "tag": sanitize_tag(name) or "自定义节点",
+        "address": address,
+        "port": port,
+        "protocol": "vless",
+        "uuid": uid,
+        "security": q1("security", "none") or "none",
+        "type": q1("type", "tcp") or "tcp",
+        "sni": q1("sni", ""),
+        "fp": q1("fp", ""),
+        "pbk": q1("pbk", ""),
+        "sid": q1("sid", ""),
+        "flow": q1("flow", ""),
+        "path": q1("path", ""),
+        "host": q1("host", ""),
+        "encryption": q1("encryption", "none") or "none",
+    }
+
+
+def _decode_sub_body(raw):
+    """Decode a subscription body: base64 (standard or URL-safe, padding
+    optional) if it looks like base64, otherwise treat it as plain text."""
+    text = raw.decode("utf-8", errors="replace").strip()
+    compact = re.sub(r"\s+", "", text)
+    try:
+        padded = compact + "=" * (-len(compact) % 4)
+        decoded = base64.urlsafe_b64decode(padded).decode("utf-8", errors="replace")
+        if "://" in decoded:
+            return decoded
+    except Exception:
+        pass
+    return text
+
+
+def fetch_sub_nodes(sub_url):
+    """Fetch the subscription URL and parse its VLESS links.
+
+    Returns {"ok": True, "nodes": [...]} or {"ok": False, "error":
+    "fetch_failed"}. The subscription URL is never logged or stored.
+    """
+    if not sub_url or not sub_url.startswith(("http://", "https://")):
+        return {"ok": False, "error": "fetch_failed"}
+    req = urllib.request.Request(sub_url, headers={"User-Agent": TRAFFIC_UA})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = resp.read()
+    except Exception:
+        return {"ok": False, "error": "fetch_failed"}
+    nodes = []
+    for line in _decode_sub_body(body).splitlines():
+        n = parse_vless_link(line)
+        if n is not None:
+            nodes.append(n)
+    return {"ok": True, "nodes": nodes}
+
+
+def _load_gw_config():
+    """Read ~/xray/config-gw.json. Returns the dict or None."""
+    try:
+        with open(GW_CONFIG, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _load_custom_tags():
+    """Panel-added node tags from custom-nodes.json (list of tags)."""
+    try:
+        with open(CUSTOM_NODES_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return [str(t) for t in data]
+    except Exception:
+        pass
+    return []
+
+
+def _save_custom_tags(tags):
+    try:
+        with open(CUSTOM_NODES_FILE, "w", encoding="utf-8") as f:
+            json.dump(tags, f, ensure_ascii=False)
+        return True
+    except Exception:
+        return False
+
+
+def _validate_gw_config(path):
+    """Run xray -test on a config file. Returns (ok, detail)."""
+    import subprocess
+    try:
+        r = subprocess.run([XRAY_BIN, "-test", "-c", path],
+                           capture_output=True, text=True, timeout=15)
+    except Exception as e:
+        return False, str(e)[:200]
+    out = (r.stdout or "") + (r.stderr or "")
+    if r.returncode == 0:
+        return True, ""
+    return False, out.strip()[:200]
+
+
+def _write_gw_config_validated(cfg):
+    """Write cfg to a temp file, validate with xray -test, and replace
+    the live config only if valid. Returns (ok, detail). A broken config
+    is never left in place."""
+    tmp = GW_CONFIG + ".new"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return False, str(e)[:200]
+    ok, detail = _validate_gw_config(tmp)
+    if not ok:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return False, detail
+    try:
+        os.replace(tmp, GW_CONFIG)
+    except Exception as e:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return False, str(e)[:200]
+    return True, ""
+
+
+def _restart_gateway():
+    """Try to restart the root gateway Xray via su + restart-gw.sh.
+    Returns True on success, False on any failure/timeout (never hangs)."""
+    import subprocess
+    try:
+        r = subprocess.run(GW_RESTART_CMD, shell=True,
+                           capture_output=True, text=True, timeout=15)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _balancer_selectors(cfg):
+    """Selector lists in routing.balancers (usually one balancer)."""
+    selectors = []
+    routing = cfg.get("routing") or {}
+    for b in routing.get("balancers") or []:
+        if isinstance(b, dict) and isinstance(b.get("selector"), list):
+            selectors.append(b["selector"])
+    return selectors
+
+
+def _observatory_selectors(cfg):
+    """Selector lists used by the observatory, adapting to whichever key
+    the config uses (subjectSelector or selector)."""
+    selectors = []
+    obs = cfg.get("observatory") or {}
+    if isinstance(obs, dict):
+        for key in ("subjectSelector", "selector"):
+            v = obs.get(key)
+            if isinstance(v, list):
+                selectors.append(v)
+    return selectors
+
+
+def _outbound_addr_port(ob):
+    """Best-effort address/port for an outbound (VLESS vnext[0])."""
+    try:
+        settings = ob.get("settings") or {}
+        vnext = settings.get("vnext") or []
+        if vnext and isinstance(vnext[0], dict):
+            return vnext[0].get("address", ""), vnext[0].get("port")
+    except Exception:
+        pass
+    return "", None
+
+
+def build_vless_outbound(node, tag):
+    """Build an Xray VLESS outbound dict from a parsed node."""
+    user = {"id": node["uuid"], "encryption": "none"}
+    if node.get("flow"):
+        user["flow"] = node["flow"]
+    ob = {
+        "tag": tag,
+        "protocol": "vless",
+        "settings": {"vnext": [{"address": node["address"],
+                                "port": node["port"],
+                                "users": [user]}]},
+        "streamSettings": {"network": node.get("type") or "tcp",
+                           "security": node.get("security") or "none"},
+    }
+    sec = (node.get("security") or "none").lower()
+    net = (node.get("type") or "tcp").lower()
+    if sec == "tls":
+        tls = {}
+        if node.get("sni"):
+            tls["serverName"] = node["sni"]
+        if node.get("fp"):
+            tls["fingerprint"] = node["fp"]
+        if tls:
+            ob["streamSettings"]["tlsSettings"] = tls
+    elif sec == "reality":
+        reality = {"spiderX": "/"}
+        if node.get("sni"):
+            reality["serverName"] = node["sni"]
+        if node.get("fp"):
+            reality["fingerprint"] = node["fp"]
+        if node.get("pbk"):
+            reality["publicKey"] = node["pbk"]
+        if node.get("sid"):
+            reality["shortId"] = node["sid"]
+        ob["streamSettings"]["realitySettings"] = reality
+    if net == "ws":
+        ws = {"path": node.get("path") or "/"}
+        if node.get("host"):
+            ws["headers"] = {"Host": node["host"]}
+        ob["streamSettings"]["wsSettings"] = ws
+    return ob
+
+
+def read_gateway():
+    """Current gateway outbounds + balancer selector + custom tags."""
+    cfg = _load_gw_config()
+    if cfg is None:
+        return {"ok": False, "error": "config_unreadable"}
+    outbounds = []
+    for ob in cfg.get("outbounds") or []:
+        if not isinstance(ob, dict):
+            continue
+        addr, port = _outbound_addr_port(ob)
+        outbounds.append({"tag": ob.get("tag", ""), "protocol": ob.get("protocol", ""),
+                          "address": addr, "port": port})
+    balancer = []
+    for sel in _balancer_selectors(cfg):
+        for t in sel:
+            if t not in balancer:
+                balancer.append(t)
+    return {"ok": True, "outbounds": outbounds, "balancer": balancer,
+            "custom": _load_custom_tags()}
+
+
+def gateway_add(node):
+    """Add a subscription node to the gateway config and restart it."""
+    if not isinstance(node, dict) or not node.get("uuid") or not node.get("address"):
+        return {"ok": False, "error": "bad_node"}
+    cfg = _load_gw_config()
+    if cfg is None:
+        return {"ok": False, "error": "config_unreadable"}
+    existing = {str(o.get("tag")) for o in cfg.get("outbounds") or []
+                if isinstance(o, dict)}
+    tag = unique_tag(sanitize_tag(node.get("name", "")) or "自定义节点", existing)
+    cfg.setdefault("outbounds", []).append(build_vless_outbound(node, tag))
+    for sel in _balancer_selectors(cfg):
+        if tag not in sel:
+            sel.append(tag)
+    for sel in _observatory_selectors(cfg):
+        if tag not in sel:
+            sel.append(tag)
+    ok, detail = _write_gw_config_validated(cfg)
+    if not ok:
+        return {"ok": False, "error": "config_invalid", "detail": detail}
+    custom = _load_custom_tags()
+    if tag not in custom:
+        custom.append(tag)
+        _save_custom_tags(custom)
+    restarted = _restart_gateway()
+    payload = {"ok": True, "tag": tag, "restarted": restarted}
+    if not restarted:
+        payload["restart_cmd"] = GW_RESTART_CMD
+    return payload
+
+
+def gateway_remove(tag):
+    """Remove a panel-added node from the gateway config and restart it.
+    Built-in nodes are protected."""
+    if tag in BUILTIN_TAGS:
+        return {"ok": False, "error": "protected"}
+    custom = _load_custom_tags()
+    if tag not in custom:
+        return {"ok": False, "error": "protected"}
+    cfg = _load_gw_config()
+    if cfg is None:
+        return {"ok": False, "error": "config_unreadable"}
+    before = len(cfg.get("outbounds") or [])
+    cfg["outbounds"] = [o for o in (cfg.get("outbounds") or [])
+                        if not (isinstance(o, dict) and o.get("tag") == tag)]
+    if len(cfg["outbounds"]) == before:
+        return {"ok": False, "error": "not_found"}
+    for sel in _balancer_selectors(cfg):
+        if tag in sel:
+            sel.remove(tag)
+    for sel in _observatory_selectors(cfg):
+        if tag in sel:
+            sel.remove(tag)
+    ok, detail = _write_gw_config_validated(cfg)
+    if not ok:
+        return {"ok": False, "error": "config_invalid", "detail": detail}
+    _save_custom_tags([t for t in _load_custom_tags() if t != tag])
+    restarted = _restart_gateway()
+    payload = {"ok": True, "tag": tag, "restarted": restarted}
+    if not restarted:
+        payload["restart_cmd"] = GW_RESTART_CMD
+    return payload
+
+
 # --- HTTP server ----------------------------------------------------------
 
 class Handler(BaseHTTPRequestHandler):
@@ -564,6 +955,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _read_json_body(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b"{}"
+            return json.loads(raw.decode("utf-8") or "{}")
+        except Exception:
+            return {}
+
     def do_GET(self):
         if self.path == "/" or self.path.startswith("/index.html"):
             self._send_html()
@@ -573,6 +972,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/proxy":
             self._send_json(read_proxy())
+            return
+        if self.path == "/api/gateway":
+            self._send_json(read_gateway())
+            return
+        if self.path.startswith("/api/nodes"):
+            # Subscription URL via query string: ?sub=<url-encoded>
+            from urllib.parse import urlparse, parse_qs
+            qs = parse_qs(urlparse(self.path).query)
+            sub = (qs.get("sub") or [""])[0]
+            if not sub:
+                self._send_json({"ok": False, "error": "fetch_failed"})
+                return
+            self._send_json(fetch_sub_nodes(sub))
             return
         if self.path.startswith("/api/traffic"):
             # Subscription URL via query string: ?sub=<url-encoded>
@@ -645,6 +1057,22 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "agh_auth_failed"})
                 return
             self._send_json(read_agh(user, password))
+            return
+        if self.path == "/api/nodes":
+            data = self._read_json_body()
+            sub = data.get("sub", "")
+            if not sub:
+                self._send_json({"ok": False, "error": "fetch_failed"})
+                return
+            self._send_json(fetch_sub_nodes(sub))
+            return
+        if self.path == "/api/gateway/add":
+            data = self._read_json_body()
+            self._send_json(gateway_add(data.get("node") or {}))
+            return
+        if self.path == "/api/gateway/remove":
+            data = self._read_json_body()
+            self._send_json(gateway_remove(data.get("tag", "")))
             return
         self.send_response(404)
         self.end_headers()
