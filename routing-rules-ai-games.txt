@@ -1,0 +1,60 @@
+# 小米8网关分流规则（AI + 游戏）
+# 格式：域名,动作[,节点]  动作：direct=直连 proxy=走代理 block=拦截 node=指定节点
+# 导入：面板 → 分流规则 → 粘贴规则文件链接 → 拉取并导入
+# 说明：网关已有 geosite:cn/geoip:cn→直连、BT→拦截、游戏域名→直连、其余→均衡器；下面是补充规则。
+# 注意：域名按 domain: 匹配，含全部子域名（如 openai.com 含 api.openai.com）。
+
+# ===== AI 服务 → 走代理（日本节点）=====
+openai.com,proxy
+chatgpt.com,proxy
+chat.com,proxy
+oaistatic.com,proxy
+oaiusercontent.com,proxy
+anthropic.com,proxy
+claude.ai,proxy
+claude.com,proxy
+claudeusercontent.com,proxy
+gemini.google.com,proxy
+gemini.google,proxy
+generativelanguage.googleapis.com,proxy
+aistudio.google.com,proxy
+notebooklm.google.com,proxy
+ai.google.dev,proxy
+perplexity.ai,proxy
+pplx.ai,proxy
+groq.com,proxy
+x.ai,proxy
+grok.com,proxy
+mistral.ai,proxy
+huggingface.co,proxy
+hf.co,proxy
+openrouter.ai,proxy
+poe.com,proxy
+cursor.com,proxy
+deepseek.com,proxy
+meta.ai,proxy
+deepmind.google,proxy
+deepmind.com,proxy
+
+# ===== 游戏平台（商店/社区/登录）→ 走代理 =====
+steampowered.com,proxy
+steamcommunity.com,proxy
+steamstatic.com,proxy
+epicgames.com,proxy
+epicgames.dev,proxy
+unrealengine.com,proxy
+battle.net,proxy
+blizzard.com,proxy
+
+# ===== 游戏下载 CDN → 直连（国内 CDN 快，走代理反而慢）=====
+steamcontent.com,direct
+steamusercontent.com,direct
+
+# ===== 国内游戏 → 直连（低延迟；和平精英、原神国服等）=====
+gcloudcs.com,direct
+gcloudsdk.com,direct
+mbgame.anticheatexpert.com,direct
+mihoyo.com,direct
+hoyoverse.com,direct
+yuanshen.com,direct
+uu.163.com,direct
