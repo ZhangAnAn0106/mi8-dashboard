@@ -74,10 +74,19 @@ Endpoints:
 Run on the Mi8 (Termux):
   python3 ~/mi8-dashboard/server.py
 Then open http://192.168.5.200:8080 in a browser on the LAN.
+
+Public access (see PUBLIC_ACCESS.md): the server binds dual-stack
+(:: port 8080, IPv4+IPv6), so it is reachable on the LAN, via
+Tailscale, and on the Mi8's public IPv6. A password file
+.panel-password (mode 0600, in this directory) enables HTTP Basic
+Auth on every request; without the file the panel is open. The
+password is set by the user on the Mi8 and is never stored anywhere
+else. There is no HTTPS, so the password travels in plaintext.
 """
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+import hmac
 import json
 import os
 import re
@@ -89,7 +98,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -1174,11 +1183,92 @@ def gateway_remove(tag):
     return payload
 
 
+# --- Panel password (HTTP Basic Auth) --------------------------------------
+# The panel can MODIFY the home gateway (add/remove proxy nodes,
+# restart it) and shows traffic/AGH data, so it must not be exposed
+# on a public domain without a password. The password lives in a file
+# named .panel-password next to server.py, created by the user herself
+# on the Mi8 (mode 0600). It is read ONCE at startup; creating or
+# changing it requires restarting the panel. If the file does not
+# exist or is empty, the panel runs WITHOUT auth (open, as before)
+# and logs a warning. The password value is never logged, never
+# written anywhere by the server, and is compared in constant time.
+# The username is ignored — any username is accepted, only the
+# password is checked.
+
+PANEL_PASSWORD = ""
+PANEL_PASSWORD_FILE = os.environ.get(
+    "MI8_PANEL_PASSWORD_FILE", os.path.join(BASE_DIR, ".panel-password"))
+PANEL_AUTH_REALM = "mi8-dashboard"
+
+
+def load_panel_password():
+    """Read .panel-password once at startup into PANEL_PASSWORD."""
+    global PANEL_PASSWORD
+    try:
+        with open(PANEL_PASSWORD_FILE, "r", encoding="utf-8",
+                  errors="replace") as f:
+            PANEL_PASSWORD = f.read().strip()
+    except Exception:
+        PANEL_PASSWORD = ""
+    if PANEL_PASSWORD:
+        print("Panel password protection enabled (.panel-password found).")
+    else:
+        print("WARNING: no .panel-password found — panel is open, "
+              "create the file to enable password protection.")
+
+
 # --- HTTP server ----------------------------------------------------------
+
+class DualStackHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer bound to :: with IPV6_V6ONLY=0, so one
+    socket serves both IPv6 and IPv4 (dual-stack). IPv4 clients
+    arrive as IPv4-mapped IPv6 addresses, which BaseHTTPRequestHandler
+    handles transparently."""
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        try:
+            self.socket.setsockopt(socket.IPPROTO_IPV6,
+                                   socket.IPV6_V6ONLY, 0)
+        except (AttributeError, OSError):
+            pass
+        super().server_bind()
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass  # keep the console quiet
+
+    def _require_auth(self):
+        """HTTP Basic Auth for the panel password. Returns True if the
+        request may proceed. Sends 401 and returns False otherwise.
+        When no password is configured, everything passes through."""
+        if not PANEL_PASSWORD:
+            return True
+        auth = self.headers.get("Authorization") or ""
+        if auth.startswith("Basic "):
+            try:
+                decoded = base64.b64decode(
+                    auth[6:].strip()).decode("utf-8", "replace")
+            except Exception:
+                decoded = ""
+            if ":" in decoded:
+                _, provided = decoded.split(":", 1)
+                if hmac.compare_digest(provided, PANEL_PASSWORD):
+                    return True
+        body = "需要密码".encode("utf-8")
+        self.send_response(401)
+        self.send_header("WWW-Authenticate",
+                         'Basic realm="%s"' % PANEL_AUTH_REALM)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except Exception:
+            pass
+        return False
 
     def _send_json(self, obj, code=200):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -1209,6 +1299,8 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):
+        if not self._require_auth():
+            return
         if self.path == "/" or self.path.startswith("/index.html"):
             self._send_html()
             return
@@ -1263,6 +1355,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        if not self._require_auth():
+            return
         if self.path == "/api/update":
             payload, new_version = do_update()
             self._send_json(payload)
@@ -1356,9 +1450,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    load_panel_password()
     start_traffic_thread()
-    server = ThreadingHTTPServer(("0.0.0.0", 8080), Handler)
-    print("Mi8 dashboard listening on http://0.0.0.0:8080")
+    try:
+        server = DualStackHTTPServer(("::", 8080, 0, 0), Handler)
+        print("Mi8 dashboard listening on http://[::]:8080 "
+              "(dual-stack IPv4+IPv6)")
+    except Exception as e:
+        print("Dual-stack bind failed (%s); falling back to IPv4-only." % e)
+        server = ThreadingHTTPServer(("0.0.0.0", 8080), Handler)
+        print("Mi8 dashboard listening on http://0.0.0.0:8080")
     print("Open http://192.168.5.200:8080 in a browser on the LAN.")
     try:
         server.serve_forever()
