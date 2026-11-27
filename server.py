@@ -107,7 +107,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -469,6 +469,20 @@ TRAFFIC_UA = (
     "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 )
 
+# Subscription backends usually only attach the Subscription-Userinfo
+# header when the request looks like it comes from a proxy client
+# (Clash / Mihomo / Sing-Box), and omit it for a plain browser
+# User-Agent — which is why the panel showed "no_userinfo" even though
+# the fetch itself succeeded. Primary UA is ClashMeta (the Mihomo
+# client identifier, the most widely recognized subscription-client UA;
+# it contains "Clash", so it also matches backends that check for the
+# "Clash" substring). If the response still carries no usable header,
+# one retry is made with a different client family (Sing-Box) before
+# giving up. TRAFFIC_UA (browser) is kept for fetch_sub_nodes, which
+# only needs the subscription body, not the header.
+TRAFFIC_UA_CLIENT = "ClashMeta/1.0"
+TRAFFIC_UA_CLIENT_FALLBACK = "sing-box/1.0"
+
 
 # --- Outbound fetch helper ------------------------------------------------
 # The Mi8's direct connection cannot reach GitHub or the subscription
@@ -504,31 +518,47 @@ def _open_url(url, headers, timeout):
 def read_traffic(sub_url):
     """Fetch a subscription URL and parse its Subscription-Userinfo header.
 
+    The fetch identifies as a proxy client (ClashMeta first, then
+    Sing-Box once) because subscription backends only attach the
+    userinfo header for client User-Agents, not for browsers.
+
     Returns {"ok": True, "used_bytes": N, "total_bytes": N,
              "remaining_bytes": N, "expire": <unix-ts or null>}
     or {"ok": False, "error": "no_userinfo"} / {"ok": False, "error":
     "fetch_failed"}. The subscription URL is never logged or stored.
+
+    Retry rule: a response with no usable userinfo header (missing, or
+    no "total") is retried ONCE with the fallback UA. A network error
+    on the first attempt returns "fetch_failed" immediately (no UA
+    retry); a network error on the retry attempt falls through to
+    "no_userinfo", since the first attempt already proved the server
+    responds.
     """
     if not sub_url or not sub_url.startswith(("http://", "https://")):
         return {"ok": False, "error": "fetch_failed"}
-    try:
-        with _open_url(sub_url, {"User-Agent": TRAFFIC_UA}, 10) as resp:
-            header = resp.headers.get("Subscription-Userinfo") or ""
-    except Exception:
-        return {"ok": False, "error": "fetch_failed"}
-    info = dict((k, int(v)) for k, v in USERINFO_RE.findall(header))
-    total = info.get("total")
-    if not total:
-        return {"ok": False, "error": "no_userinfo"}
-    used = info.get("upload", 0) + info.get("download", 0)
-    expire = info.get("expire") or None
-    return {
-        "ok": True,
-        "used_bytes": used,
-        "total_bytes": total,
-        "remaining_bytes": max(total - used, 0),
-        "expire": expire,
-    }
+    for attempt, ua in enumerate((TRAFFIC_UA_CLIENT,
+                                  TRAFFIC_UA_CLIENT_FALLBACK)):
+        try:
+            with _open_url(sub_url, {"User-Agent": ua}, 10) as resp:
+                header = resp.headers.get("Subscription-Userinfo") or ""
+        except Exception:
+            if attempt == 0:
+                return {"ok": False, "error": "fetch_failed"}
+            break
+        info = dict((k, int(v)) for k, v in USERINFO_RE.findall(header))
+        total = info.get("total")
+        if not total:
+            continue
+        used = info.get("upload", 0) + info.get("download", 0)
+        expire = info.get("expire") or None
+        return {
+            "ok": True,
+            "used_bytes": used,
+            "total_bytes": total,
+            "remaining_bytes": max(total - used, 0),
+            "expire": expire,
+        }
+    return {"ok": False, "error": "no_userinfo"}
 
 
 # --- Subscription traffic auto-update -------------------------------------
