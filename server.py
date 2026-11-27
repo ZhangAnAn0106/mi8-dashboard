@@ -150,7 +150,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.8.1"
+VERSION = "1.8.2"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -1880,21 +1880,29 @@ LOGIN_HTML = """<!DOCTYPE html>
 <title>登录 · 小米8 监控面板</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #0f172a; color: #e2e8f0; font-size: 15px; line-height: 1.5; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
-  .card { width: 100%; max-width: 380px; background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 28px 24px 22px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); }
-  .bar { width: 40px; height: 4px; border-radius: 2px; background: #38bdf8; margin-bottom: 16px; }
+  @keyframes fadeUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes barGlow { 0%, 100% { box-shadow: 0 0 0 rgba(56, 189, 248, 0); } 50% { box-shadow: 0 0 12px rgba(56, 189, 248, .55); } }
+  @keyframes errShake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+  @keyframes bgDrift { 0%, 100% { background-position: 0% 0%; } 50% { background-position: 100% 100%; } }
+  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #0f172a; background-image: radial-gradient(600px 400px at 20% 10%, rgba(56, 189, 248, .08), transparent 60%), radial-gradient(500px 350px at 85% 90%, rgba(56, 189, 248, .06), transparent 60%); background-size: 120% 120%; animation: bgDrift 18s ease-in-out infinite; color: #e2e8f0; font-size: 15px; line-height: 1.5; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .card { width: 100%; max-width: 380px; background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 28px 24px 22px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); animation: fadeUp .45s ease-out both; }
+  .bar { width: 40px; height: 4px; border-radius: 2px; background: #38bdf8; margin-bottom: 16px; animation: barGlow 2.4s ease-in-out infinite; }
   h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; letter-spacing: .5px; }
   p.sub { margin: 0 0 20px; font-size: 13px; color: #94a3b8; }
-  input[type="password"] { width: 100%; border: 1px solid #334155; border-radius: 8px; padding: 11px 12px; font-size: 15px; background: #273449; color: #e2e8f0; margin-bottom: 12px; }
+  input[type="password"] { width: 100%; border: 1px solid #334155; border-radius: 8px; padding: 11px 12px; font-size: 15px; background: #273449; color: #e2e8f0; margin-bottom: 12px; transition: border-color .2s ease, box-shadow .2s ease; }
   input[type="password"]:focus { border-color: #38bdf8; outline: none; box-shadow: 0 0 0 2px rgba(56, 189, 248, .25); }
-  button { width: 100%; border: 1px solid #38bdf8; background: #38bdf8; color: #0f172a; font-weight: 600; border-radius: 8px; padding: 11px 12px; font-size: 15px; cursor: pointer; }
-  button:hover { background: #7dd3fc; border-color: #7dd3fc; }
-  button:disabled { opacity: .5; cursor: default; }
-  .err { color: #f87171; background: rgba(248, 113, 113, .15); border-radius: 8px; padding: 8px 10px; font-size: 13px; margin-top: 12px; display: none; }
+  button { width: 100%; border: 1px solid #38bdf8; background: #38bdf8; color: #0f172a; font-weight: 600; border-radius: 8px; padding: 11px 12px; font-size: 15px; cursor: pointer; transition: background .2s ease, border-color .2s ease, transform .12s ease, box-shadow .2s ease; }
+  button:hover { background: #7dd3fc; border-color: #7dd3fc; transform: translateY(-1px); box-shadow: 0 4px 14px rgba(56, 189, 248, .25); }
+  button:active { transform: scale(.98); }
+  button:disabled { opacity: .5; cursor: default; transform: none; box-shadow: none; }
+  .err { color: #f87171; background: rgba(248, 113, 113, .15); border-radius: 8px; padding: 8px 10px; font-size: 13px; margin-top: 12px; display: none; animation: errShake .3s ease; }
   .foot { margin-top: 18px; font-size: 12px; color: #64748b; text-align: center; }
   @media (max-width: 420px) {
     .card { padding: 24px 18px 20px; }
     h1 { font-size: 20px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
   }
 </style>
 </head>
