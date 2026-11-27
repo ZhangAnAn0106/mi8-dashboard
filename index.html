@@ -125,6 +125,7 @@
     <div>
       <h1>小米8 监控面板</h1>
       <p id="updated">未刷新</p>
+      <p id="serverTime" class="muted"></p>
     </div>
     <div class="head-btns">
       <span id="versionLabel" class="muted">v…</span>
@@ -145,13 +146,17 @@
     <div class="row">
       <input type="password" id="trafficSub" autocomplete="off" placeholder="粘贴订阅链接">
       <button class="primary" id="trafficBtn">查询</button>
+      <button id="trafficSaveBtn">保存并自动更新</button>
+      <button id="trafficChangeBtn" style="display:none">更换订阅链接</button>
     </div>
-    <p class="muted">订阅链接只保存在本页浏览器的会话里，不会发到别处；只有点“查询”时才会去拉取一次，自动刷新不会拉取。</p>
+    <p class="muted">保存后订阅链接会存在小米8上，用于自动更新用量。点“查询”只拉取一次，不保存。</p>
     <div id="trafficErr"></div>
     <div id="trafficResult" style="display:none">
       <div class="traffic-big"><b id="trafficRemain">-</b><span>剩余流量</span></div>
       <div class="bar-wrap"><div class="bar-fill" id="trafficBar"></div></div>
       <div class="muted" id="trafficDetail"></div>
+      <div class="muted" id="trafficUpdated"></div>
+      <button id="trafficRefreshBtn">立即刷新</button>
     </div>
     <div class="counts" id="countList"></div>
     <h3 style="font-size:14px;margin:12px 0 6px">网关节点</h3>
@@ -305,44 +310,116 @@
     return "到期：" + d.getFullYear() + "-" + m + "-" + day;
   }
 
-  // Remaining subscription traffic. Fetched ONLY when the user presses
-  // 查询 — never by the 30s auto-refresh, so the airport is not hammered.
+  // Remaining subscription traffic. The server caches it and refreshes
+  // it every 6h in the background, so the panel only ever reads the
+  // cache here — never a live fetch — which makes the 30s auto-refresh
+  // safe. "查询" does a one-off live fetch without saving; "保存并自动
+  // 更新" stores the link on the Mi8; "立即刷新" forces a live fetch.
   var trafficSub = null;
-  function fetchTraffic() {
-    var btn = document.getElementById("trafficBtn");
+  function setTrafficSaved(saved) {
+    var input = document.getElementById("trafficSub");
+    var saveBtn = document.getElementById("trafficSaveBtn");
+    var changeBtn = document.getElementById("trafficChangeBtn");
+    if (saved) {
+      input.value = "••••••••••••••••";
+      input.disabled = true;
+      saveBtn.style.display = "none";
+      changeBtn.style.display = "";
+    } else {
+      input.disabled = false;
+      if (input.value.indexOf("•") === 0) input.value = "";
+      saveBtn.style.display = "";
+      changeBtn.style.display = "none";
+    }
+  }
+  function renderTraffic(d) {
     var errBox = document.getElementById("trafficErr");
     var result = document.getElementById("trafficResult");
-    if (!trafficSub) return Promise.resolve();
+    if (!d.ok) {
+      result.style.display = "none";
+      if (d.error === "no_subscription") {
+        errBox.innerHTML = "";
+        setTrafficSaved(false);
+        return;
+      }
+      var msg = d.error === "no_userinfo"
+        ? "订阅里没有流量信息。"
+        : "拉取订阅失败，检查小米8能不能打开订阅链接。";
+      errBox.innerHTML = '<div class="err">' + msg + "</div>";
+      return;
+    }
+    errBox.innerHTML = "";
+    result.style.display = "block";
+    document.getElementById("trafficRemain").textContent = fmtGB(d.remaining_bytes);
+    var pct = d.total_bytes > 0 ? (d.used_bytes / d.total_bytes * 100) : 0;
+    document.getElementById("trafficBar").style.width = Math.min(pct, 100) + "%";
+    document.getElementById("trafficDetail").textContent =
+      "已用 " + fmtGB(d.used_bytes) + " / 总量 " + fmtGB(d.total_bytes) + " · " + fmtExpire(d.expire);
+    // fetched_at is the Mi8 server's local time, so it is already on
+    // the server clock — display it as-is.
+    document.getElementById("trafficUpdated").textContent =
+      d.fetched_at ? "上次更新：" + String(d.fetched_at).replace("T", " ") : "";
+    setTrafficSaved(d.saved === true);
+  }
+  function fetchTraffic() {
+    // Cached value only — never a live fetch (safe for auto-refresh).
+    return fetch("/api/traffic").then(function (r) { return r.json(); }).then(function (d) {
+      renderTraffic(d);
+    }).catch(function () {
+      document.getElementById("trafficErr").innerHTML = '<div class="err">连不上本机面板接口，请刷新页面重试。</div>';
+    });
+  }
+  function fetchTrafficLive(sub) {
+    // One-off live fetch with the given link (does not save it).
+    var btn = document.getElementById("trafficBtn");
+    var errBox = document.getElementById("trafficErr");
     btn.disabled = true;
     btn.textContent = "查询中…";
     return fetch("/api/traffic", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sub: trafficSub })
+      body: JSON.stringify({ sub: sub })
     }).then(function (r) { return r.json(); }).then(function (d) {
       btn.disabled = false;
       btn.textContent = "查询";
-      if (!d.ok) {
-        result.style.display = "none";
-        var msg = d.error === "no_userinfo"
-          ? "订阅里没有流量信息。"
-          : "拉取订阅失败，检查小米8能不能打开订阅链接（可能需要先开小米8自己的代理）。";
-        errBox.innerHTML = '<div class="err">' + msg + "</div>";
-        return;
-      }
-      errBox.innerHTML = "";
-      result.style.display = "block";
-      document.getElementById("trafficRemain").textContent = fmtGB(d.remaining_bytes);
-      var pct = d.total_bytes > 0 ? (d.used_bytes / d.total_bytes * 100) : 0;
-      document.getElementById("trafficBar").style.width = Math.min(pct, 100) + "%";
-      document.getElementById("trafficDetail").textContent =
-        "已用 " + fmtGB(d.used_bytes) + " / 总量 " + fmtGB(d.total_bytes) + " · " + fmtExpire(d.expire);
+      renderTraffic(d);
     }).catch(function () {
       btn.disabled = false;
       btn.textContent = "查询";
-      result.style.display = "none";
       errBox.innerHTML = '<div class="err">连不上本机面板接口，请刷新页面重试。</div>';
     });
+  }
+  function fetchTrafficRefresh() {
+    // Force a live fetch of the stored link now, update the cache.
+    var btn = document.getElementById("trafficRefreshBtn");
+    btn.disabled = true;
+    btn.textContent = "刷新中…";
+    return fetch("/api/traffic/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({})
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      btn.textContent = "立即刷新";
+      renderTraffic(d);
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "立即刷新";
+      document.getElementById("trafficErr").innerHTML = '<div class="err">连不上本机面板接口，请刷新页面重试。</div>';
+    });
+  }
+
+  // Mi8 server clock, shown in the header so server-derived times
+  // (gateway log, AGH queries, traffic fetched_at) stay consistent
+  // even if the Mi8 clock and the browser clock disagree. Failure here
+  // must never break the page.
+  function fetchServerTime() {
+    return fetch("/api/time").then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.ok && d.now) {
+        document.getElementById("serverTime").textContent =
+          "小米8时间：" + d.now + (d.tz ? "（" + d.tz + "）" : "");
+      }
+    }).catch(function () {});
   }
 
   // Gateway nodes: list current outbounds, add/remove panel-added nodes.
@@ -775,7 +852,9 @@
     var p1 = loadProxy();
     var p2 = aghFetch();
     var p3 = loadGateway();
-    Promise.all([p1, p2, p3]).then(function () {
+    var p4 = fetchTraffic();
+    var p5 = fetchServerTime();
+    Promise.all([p1, p2, p3, p4, p5]).then(function () {
       var now = new Date();
       document.getElementById("updated").textContent = "上次刷新：" + now.toLocaleString("zh-CN");
     });
@@ -843,14 +922,54 @@
 
   document.getElementById("trafficBtn").addEventListener("click", function () {
     var v = document.getElementById("trafficSub").value.trim();
-    if (!v) {
+    if (!v || v.indexOf("•") === 0) {
       document.getElementById("trafficErr").innerHTML = '<div class="err">请先粘贴订阅链接。</div>';
       return;
     }
     trafficSub = v;
     try { sessionStorage.setItem("trafficSub", v); } catch (e) {}
-    fetchTraffic();
+    fetchTrafficLive(v);
   });
+
+  document.getElementById("trafficSaveBtn").addEventListener("click", function () {
+    var v = document.getElementById("trafficSub").value.trim();
+    var errBox = document.getElementById("trafficErr");
+    if (!v || v.indexOf("•") === 0) {
+      errBox.innerHTML = '<div class="err">请先粘贴订阅链接。</div>';
+      return;
+    }
+    var btn = document.getElementById("trafficSaveBtn");
+    btn.disabled = true;
+    btn.textContent = "保存中…";
+    fetch("/api/traffic/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sub: v })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      btn.textContent = "保存并自动更新";
+      if (d && d.ok) {
+        trafficSub = v;
+        try { sessionStorage.setItem("trafficSub", v); } catch (e) {}
+        errBox.innerHTML = '<div class="ok">已保存，每 6 小时自动更新。</div>';
+        setTrafficSaved(true);
+        fetchTraffic();
+      } else {
+        errBox.innerHTML = '<div class="err">保存失败，链接格式不对。</div>';
+      }
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "保存并自动更新";
+      errBox.innerHTML = '<div class="err">连不上本机面板接口，请刷新页面重试。</div>';
+    });
+  });
+
+  document.getElementById("trafficChangeBtn").addEventListener("click", function () {
+    setTrafficSaved(false);
+    document.getElementById("trafficSub").focus();
+  });
+
+  document.getElementById("trafficRefreshBtn").addEventListener("click", fetchTrafficRefresh);
 
   document.getElementById("aghConnectBtn").addEventListener("click", function () {
     var u = document.getElementById("aghUser").value.trim() || "admin";

@@ -13,14 +13,21 @@ Endpoints:
                         ~/xray/gw.log (last ~30 entries)
   GET /api/traffic?sub=<url-encoded-subscription-url>
   POST /api/traffic     -> JSON body {"sub": "..."}
-                     Fetches the subscription URL and reads the
-                     Subscription-Userinfo response header
-                     (upload/download/total/expire). Returns
-                     {"ok": true, "used_bytes": N, "total_bytes": N,
-                      "remaining_bytes": N, "expire": <unix-ts or null>}
-                     or {"ok": false, "error": "no_userinfo"} /
-                     {"ok": false, "error": "fetch_failed"}.
-                     The server never logs or stores the subscription URL.
+                     Returns the CACHED usage (auto-refreshed every 6h
+                     by a background thread; see below), plus
+                     "fetched_at". With a "sub" it does a one-off live
+                     fetch instead. Without a stored subscription
+                     returns {"ok": false, "error": "no_subscription"}.
+  POST /api/traffic/save {"sub": "..."} -> saves the subscription URL
+                     to subscription.txt (mode 0600) for auto-update.
+  POST /api/traffic/refresh {"sub": "..."} (optional) -> forces a live
+                     fetch now and updates the cache.
+                     The server never logs or stores the subscription
+                     URL except in subscription.txt (owner-only).
+  GET /api/time      -> {"ok": true, "now": "YYYY-MM-DD HH:MM:SS",
+                     "ts": <unix>, "tz": "<local timezone>"}: the Mi8
+                     server clock, shown in the panel header so
+                     server-derived times stay consistent.
   GET /api/agh?u=<user>&p=<pass>
   POST /api/agh      -> JSON body {"u": ..., "p": ...}
                      Proxies to AGH /control/stats + /control/query_log with
@@ -70,17 +77,27 @@ Then open http://192.168.5.200:8080 in a browser on the LAN.
 """
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import json
 import os
 import re
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
+
+# Local HTTP proxy inbound on the gateway Xray (added by
+# setup-gw-http-proxy.py). The panel routes its outbound fetches
+# (GitHub self-update, subscription, traffic) through it, so they work
+# without the Mi8's own proxy software — which breaks the gateway chain
+# when left on. Localhost services (AGH on 127.0.0.1:18080) are never
+# proxied. If the proxy is down, each fetch retries once directly.
+LOCAL_HTTP_PROXY = "http://127.0.0.1:12347"
 
 # Public GitHub repo holding the latest dashboard files (no secrets).
 # The parent creates repo ZhangAnAn0106/mi8-dashboard (branch main) and
@@ -435,6 +452,37 @@ TRAFFIC_UA = (
 )
 
 
+# --- Outbound fetch helper ------------------------------------------------
+# The Mi8's direct connection cannot reach GitHub or the subscription
+# host, so the panel's outbound fetches go through the gateway's local
+# HTTP proxy inbound (127.0.0.1:12347, added by setup-gw-http-proxy.py),
+# which routes them out via the gateway's Japan nodes. If the proxy is
+# down (gateway not yet patched, or not running), the same fetch is
+# retried once directly before the caller sees a failure. Localhost
+# services (AGH) never use this helper.
+
+def _open_url(url, headers, timeout):
+    """Fetch url, preferring the gateway local HTTP proxy, falling back
+    to a direct connection if the proxy attempt fails. Returns the
+    response object (use as a context manager). Raises the direct
+    attempt's exception if both fail. A fresh Request is built for
+    each attempt: the proxy attempt mutates the Request (set_proxy),
+    so reusing one object would make the direct retry use the dead
+    proxy too."""
+    def _req():
+        return urllib.request.Request(url, headers=headers)
+    proxy_opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": LOCAL_HTTP_PROXY,
+                                     "https": LOCAL_HTTP_PROXY}))
+    try:
+        return proxy_opener.open(_req(), timeout=timeout)
+    except Exception:
+        pass
+    direct_opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}))
+    return direct_opener.open(_req(), timeout=timeout)
+
+
 def read_traffic(sub_url):
     """Fetch a subscription URL and parse its Subscription-Userinfo header.
 
@@ -445,9 +493,8 @@ def read_traffic(sub_url):
     """
     if not sub_url or not sub_url.startswith(("http://", "https://")):
         return {"ok": False, "error": "fetch_failed"}
-    req = urllib.request.Request(sub_url, headers={"User-Agent": TRAFFIC_UA})
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with _open_url(sub_url, {"User-Agent": TRAFFIC_UA}, 10) as resp:
             header = resp.headers.get("Subscription-Userinfo") or ""
     except Exception:
         return {"ok": False, "error": "fetch_failed"}
@@ -463,6 +510,143 @@ def read_traffic(sub_url):
         "total_bytes": total,
         "remaining_bytes": max(total - used, 0),
         "expire": expire,
+    }
+
+
+# --- Subscription traffic auto-update -------------------------------------
+# The subscription URL can be saved on the Mi8 (subscription.txt, mode
+# 0600) and a background thread re-fetches the usage every 6 hours into
+# traffic-cache.json, so the panel always shows fresh numbers without
+# the user pasting the link each time. The quota is monthly and usage
+# changes slowly, so 6h is plenty. Fetches go through the gateway
+# local HTTP proxy with direct fallback (see _open_url).
+# MI8_TRAFFIC_INTERVAL exists only for testing (seconds); default 6h.
+
+TRAFFIC_INTERVAL = int(os.environ.get("MI8_TRAFFIC_INTERVAL", "21600"))
+SUBSCRIPTION_FILE = os.path.join(BASE_DIR, "subscription.txt")
+TRAFFIC_CACHE_FILE = os.path.join(BASE_DIR, "traffic-cache.json")
+
+
+def _load_subscription():
+    """Read the saved subscription URL, or "" if none/invalid."""
+    try:
+        with open(SUBSCRIPTION_FILE, "r", encoding="utf-8") as f:
+            sub = f.read().strip()
+        return sub if sub.startswith(("http://", "https://")) else ""
+    except Exception:
+        return ""
+
+
+def _save_subscription(sub):
+    """Save the subscription URL (owner-only, mode 0600)."""
+    with open(SUBSCRIPTION_FILE, "w", encoding="utf-8") as f:
+        f.write(sub.strip() + "\n")
+    try:
+        os.chmod(SUBSCRIPTION_FILE, 0o600)
+    except Exception:
+        pass
+
+
+def _load_traffic_cache():
+    """Read traffic-cache.json; return the dict if it is a good result."""
+    try:
+        with open(TRAFFIC_CACHE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("ok"):
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def _save_traffic_cache(data):
+    try:
+        with open(TRAFFIC_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        try:
+            os.chmod(TRAFFIC_CACHE_FILE, 0o600)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def _fetch_and_cache_traffic(sub_url=None):
+    """Live-fetch the traffic. With no argument, uses the stored
+    subscription and caches the result (saved=true). With a sub_url
+    (one-off preview of a pasted link), returns the result without
+    caching it (saved=false). On failure returns the error dict."""
+    stored = sub_url is None
+    sub = sub_url or _load_subscription()
+    if not sub:
+        return {"ok": False, "error": "no_subscription"}
+    result = read_traffic(sub)
+    if not result.get("ok"):
+        return result
+    result = dict(result)
+    result["fetched_at"] = datetime.now().isoformat(timespec="seconds")
+    result["saved"] = stored
+    if stored:
+        _save_traffic_cache(result)
+    return result
+
+
+def get_traffic_cached():
+    """The value /api/traffic returns: the cache if present, else one
+    live fetch (if a subscription is stored), else no_subscription."""
+    cached = _load_traffic_cache()
+    if cached is not None:
+        return cached
+    return _fetch_and_cache_traffic()
+
+
+def _traffic_auto_loop():
+    """Background loop: one fetch immediately at startup (if a
+    subscription is saved), then every TRAFFIC_INTERVAL seconds.
+    Never dies: every cycle is wrapped so a failure just means the
+    cache stays as it is until the next cycle."""
+    try:
+        if _load_subscription():
+            _fetch_and_cache_traffic()
+    except Exception:
+        pass
+    while True:
+        try:
+            time.sleep(TRAFFIC_INTERVAL)
+        except Exception:
+            pass
+        try:
+            if _load_subscription():
+                _fetch_and_cache_traffic()
+        except Exception:
+            pass
+
+
+def start_traffic_thread():
+    t = threading.Thread(target=_traffic_auto_loop, daemon=True)
+    t.start()
+    return t
+
+
+def _server_time():
+    """Server local time for the panel header (and as the reference for
+    server-derived times such as traffic fetched_at)."""
+    now = time.localtime()
+    tz = os.environ.get("TZ", "")
+    if not tz:
+        try:
+            target = os.readlink("/etc/localtime")
+            if "zoneinfo/" in target:
+                tz = target.split("zoneinfo/", 1)[1]
+        except Exception:
+            pass
+    if not tz:
+        tz = time.strftime("%Z", now) or time.strftime("%z", now)
+    return {
+        "ok": True,
+        "now": time.strftime("%Y-%m-%d %H:%M:%S", now),
+        "ts": int(time.time()),
+        "tz": tz,
     }
 
 
@@ -482,9 +666,8 @@ VERSION_RE = re.compile(r'^\s*VERSION\s*=\s*["\']([^"\']+)["\']', re.M)
 
 def _download(url, dest):
     """Download url to dest. Returns True on success, False on any error."""
-    req = urllib.request.Request(url, headers={"User-Agent": UPDATE_UA})
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with _open_url(url, {"User-Agent": UPDATE_UA}, 15) as resp:
             data = resp.read()
     except Exception:
         return False
@@ -673,9 +856,8 @@ def fetch_sub_nodes(sub_url):
     """
     if not sub_url or not sub_url.startswith(("http://", "https://")):
         return {"ok": False, "error": "fetch_failed"}
-    req = urllib.request.Request(sub_url, headers={"User-Agent": TRAFFIC_UA})
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with _open_url(sub_url, {"User-Agent": TRAFFIC_UA}, 10) as resp:
             body = resp.read()
     except Exception:
         return {"ok": False, "error": "fetch_failed"}
@@ -1033,6 +1215,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/version":
             self._send_json({"version": VERSION})
             return
+        if self.path == "/api/time":
+            self._send_json(_server_time())
+            return
         if self.path == "/api/proxy":
             self._send_json(read_proxy())
             return
@@ -1050,14 +1235,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(fetch_sub_nodes(sub))
             return
         if self.path.startswith("/api/traffic"):
-            # Subscription URL via query string: ?sub=<url-encoded>
+            # Cached traffic (auto-updated every 6h by the background
+            # thread). A ?sub= still does a one-off live fetch with the
+            # given link (and updates the cache). Without ?sub=, returns
+            # the cache, one live fetch if a link is stored but there is
+            # no cache yet, or no_subscription if nothing is stored.
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
             sub = (qs.get("sub") or [""])[0]
-            if not sub:
-                self._send_json({"ok": False, "error": "fetch_failed"})
+            if sub:
+                self._send_json(_fetch_and_cache_traffic(sub))
                 return
-            self._send_json(read_traffic(sub))
+            self._send_json(get_traffic_cached())
             return
         if self.path.startswith("/api/agh"):
             # Credentials via query string: ?u=admin&p=...
@@ -1095,17 +1284,34 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             return
         if self.path == "/api/traffic":
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(length) if length else b"{}"
-                data = json.loads(raw.decode("utf-8") or "{}")
-            except Exception:
-                data = {}
+            data = self._read_json_body()
             sub = data.get("sub", "")
-            if not sub:
-                self._send_json({"ok": False, "error": "fetch_failed"})
+            if sub:
+                # One-off live fetch with the given link (updates cache).
+                self._send_json(_fetch_and_cache_traffic(sub))
                 return
-            self._send_json(read_traffic(sub))
+            # No link given: return the cached value (never live-fetch).
+            self._send_json(get_traffic_cached())
+            return
+        if self.path == "/api/traffic/save":
+            data = self._read_json_body()
+            sub = (data.get("sub", "") or "").strip()
+            if not sub.startswith(("http://", "https://")):
+                self._send_json({"ok": False, "error": "bad_url"})
+                return
+            try:
+                _save_subscription(sub)
+            except Exception:
+                self._send_json({"ok": False, "error": "bad_url"})
+                return
+            self._send_json({"ok": True})
+            return
+        if self.path == "/api/traffic/refresh":
+            data = self._read_json_body()
+            sub = (data.get("sub", "") or "").strip()
+            # Force a live fetch now (stored link if none given) and
+            # update the cache.
+            self._send_json(_fetch_and_cache_traffic(sub or None))
             return
         if self.path == "/api/agh":
             try:
@@ -1150,6 +1356,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    start_traffic_thread()
     server = ThreadingHTTPServer(("0.0.0.0", 8080), Handler)
     print("Mi8 dashboard listening on http://0.0.0.0:8080")
     print("Open http://192.168.5.200:8080 in a browser on the LAN.")
