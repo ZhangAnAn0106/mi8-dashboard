@@ -114,6 +114,16 @@ no HTTPS, so the password travels in plaintext.
                      "panel_rule": true (ignored by Xray), sit after
                      the built-in rules and before the catch-all, and
                      are persisted in panel-routing.json.
+  POST /api/routing/fetch {"url": "..."} -> download a rules file
+                     (JSON list / {"rules": [...]} / one rule per
+                     line as domain,action[,node_tag], English or
+                     Chinese action labels) and bulk-import it in one
+                     validated write + one restart, skipping
+                     duplicates and invalid lines. The source URL is
+                     saved in routing-source.txt (mode 0600).
+                     POST /api/routing/refetch -> re-fetch the saved
+                     source. GET /api/routing also reports
+                     "source_url".
   POST /api/password {"new_password": "..."} -> change the panel
                      password from the panel UI. Validates (non-empty
                      after stripping, at most 200 chars), writes
@@ -140,7 +150,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -1519,29 +1529,22 @@ def read_routing():
     cfg = _load_gw_config()
     rules = _load_panel_rules(cfg)
     nodes = _vless_tags(cfg) if cfg is not None else []
-    return {"ok": True, "rules": rules, "nodes": nodes}
+    return {"ok": True, "rules": rules, "nodes": nodes,
+            "source_url": _load_routing_source()}
 
 
 def routing_add(domain, action, node_tag):
     """Add one panel routing rule. Returns the usual restarted payload."""
-    d = _validate_domain(domain)
-    if d is None or action not in ROUTING_ACTIONS:
-        return {"ok": False, "error": "bad_request"}
-    if action == "node" and (not isinstance(node_tag, str) or not node_tag):
-        return {"ok": False, "error": "bad_request"}
     cfg = _load_gw_config()
     if cfg is None:
         return {"ok": False, "error": "config_unreadable"}
-    if action == "node":
-        if node_tag not in _vless_tags(cfg):
-            return {"ok": False, "error": "bad_request"}
+    rule = _validate_parsed_rule(domain, action, node_tag, _vless_tags(cfg))
+    if rule is None:
+        return {"ok": False, "error": "bad_request"}
     rules = _load_panel_rules(cfg)
     for r in rules:
-        if str(r.get("domain", "")).lower() == d:
+        if str(r.get("domain", "")).lower() == rule["domain"]:
             return {"ok": False, "error": "duplicate"}
-    rule = {"id": "r" + secrets.token_hex(6), "domain": d, "action": action}
-    if action == "node":
-        rule["node_tag"] = node_tag
     rules.append(rule)
     _rebuild_panel_rules_in_config(cfg, rules)
     ok, detail = _write_gw_config_validated(cfg)
@@ -1576,6 +1579,177 @@ def routing_remove(rule_id):
     if not restarted:
         payload["restart_cmd"] = GW_RESTART_CMD
     return payload
+
+
+# --- Routing rules from the cloud -----------------------------------------
+# Bulk-import panel routing rules from a rules file hosted somewhere
+# (e.g. a GitHub raw URL). The file may be JSON — a list of rule
+# objects, or {"rules": [...]} — or plain text, one rule per line as
+# domain,action[,node_tag]. Text actions accept the English words or
+# the Chinese labels. The source URL is saved in routing-source.txt
+# (mode 0600) on every successful fetch, so it can be re-fetched
+# later. The URL is never logged.
+ROUTING_SOURCE_FILE = os.environ.get(
+    "MI8_ROUTING_SOURCE", os.path.join(BASE_DIR, "routing-source.txt"))
+ROUTING_FETCH_UA = "Mi8-Dashboard/1.0"
+ROUTING_ACTION_CN = {"\u76f4\u8fde": "direct", "\u8d70\u4ee3\u7406": "proxy",
+                     "\u62e6\u622a": "block", "\u6307\u5b9a\u8282\u70b9": "node"}
+
+
+def _load_routing_source():
+    """Read the saved rules-file URL, or "" if none/invalid."""
+    try:
+        with open(ROUTING_SOURCE_FILE, "r", encoding="utf-8") as f:
+            url = f.read().strip()
+        return url if url.startswith(("http://", "https://")) else ""
+    except Exception:
+        return ""
+
+
+def _save_routing_source(url):
+    """Save the rules-file URL (owner-only, mode 0600)."""
+    try:
+        with open(ROUTING_SOURCE_FILE, "w", encoding="utf-8") as f:
+            f.write(url.strip() + "\n")
+        try:
+            os.chmod(ROUTING_SOURCE_FILE, 0o600)
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def _validate_parsed_rule(domain, action, node_tag, vless_tags):
+    """Validate one parsed rule with the same rules as routing_add
+    (domain, action, and node_tag when action is node). Accepts the
+    Chinese action labels as well as the English ones. Returns the
+    normalized rule dict, or None if invalid."""
+    action = ROUTING_ACTION_CN.get(action, action)
+    d = _validate_domain(domain)
+    if d is None or action not in ROUTING_ACTIONS:
+        return None
+    if action == "node":
+        if not isinstance(node_tag, str) or not node_tag:
+            return None
+        if node_tag not in vless_tags:
+            return None
+    rule = {"id": "r" + secrets.token_hex(6), "domain": d, "action": action}
+    if action == "node":
+        rule["node_tag"] = node_tag
+    return rule
+
+
+def _parse_rules_body(body):
+    """Parse a rules file body into raw (domain, action, node_tag)
+    tuples. JSON first (a list of rule objects, or {"rules": [...]}),
+    then plain text (one rule per line: domain,action[,node_tag];
+    blank lines and # comments ignored; Chinese action labels
+    accepted). A line or item that is not a rule at all is kept as an
+    invalid entry so the caller can count it."""
+    text = body.decode("utf-8", errors="replace")
+    try:
+        data = json.loads(text)
+    except Exception:
+        data = None
+    raw = None
+    if isinstance(data, list):
+        raw = data
+    elif isinstance(data, dict) and isinstance(data.get("rules"), list):
+        raw = data["rules"]
+    if raw is not None:
+        out = []
+        for item in raw:
+            if not isinstance(item, dict):
+                out.append((None, "", None))
+                continue
+            out.append((item.get("domain"), item.get("action"),
+                        item.get("node_tag")))
+        return out
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 2:
+            out.append((line, "", None))
+            continue
+        domain, action = parts[0], parts[1]
+        node_tag = parts[2] if len(parts) > 2 else None
+        out.append((domain, ROUTING_ACTION_CN.get(action, action), node_tag))
+    return out
+
+
+def _apply_routing_import(parsed):
+    """Apply parsed rules in ONE validated write + ONE restart.
+    Returns the counts payload. Zero new rules means no config
+    rewrite and no restart (note: no_new_rules)."""
+    cfg = _load_gw_config()
+    if cfg is None:
+        return {"ok": False, "error": "config_unreadable"}
+    vless_tags = _vless_tags(cfg)
+    rules = _load_panel_rules(cfg)
+    existing = {str(r.get("domain", "")).lower() for r in rules}
+    added = 0
+    skipped_duplicate = 0
+    skipped_invalid = 0
+    new_rules = []
+    for domain, action, node_tag in parsed:
+        rule = _validate_parsed_rule(domain, action, node_tag, vless_tags)
+        if rule is None:
+            skipped_invalid += 1
+            continue
+        if rule["domain"] in existing:
+            skipped_duplicate += 1
+            continue
+        existing.add(rule["domain"])
+        new_rules.append(rule)
+        added += 1
+    if added == 0:
+        return {"ok": True, "added": 0,
+                "skipped_duplicate": skipped_duplicate,
+                "skipped_invalid": skipped_invalid,
+                "restarted": False, "note": "no_new_rules"}
+    rules.extend(new_rules)
+    _rebuild_panel_rules_in_config(cfg, rules)
+    ok, detail = _write_gw_config_validated(cfg)
+    if not ok:
+        return {"ok": False, "error": "config_invalid", "detail": detail}
+    _save_panel_rules(rules)
+    restarted = _restart_gateway()
+    payload = {"ok": True, "added": added,
+               "skipped_duplicate": skipped_duplicate,
+               "skipped_invalid": skipped_invalid,
+               "restarted": restarted}
+    if not restarted:
+        payload["restart_cmd"] = GW_RESTART_CMD
+    return payload
+
+
+def routing_fetch(url):
+    """Fetch a rules file from url and bulk-import its rules. The
+    source URL is saved on every successful fetch (even when zero new
+    rules were added); it is not saved on bad_url/fetch_failed."""
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        return {"ok": False, "error": "bad_url"}
+    try:
+        with _open_url(url, {"User-Agent": ROUTING_FETCH_UA}, 15) as resp:
+            body = resp.read()
+    except Exception:
+        return {"ok": False, "error": "fetch_failed"}
+    parsed = _parse_rules_body(body)
+    payload = _apply_routing_import(parsed)
+    _save_routing_source(url)
+    return payload
+
+
+def routing_refetch():
+    """Re-fetch the saved rules-file source URL."""
+    url = _load_routing_source()
+    if not url:
+        return {"ok": False, "error": "no_source"}
+    return routing_fetch(url)
 
 
 # --- Panel password (session-cookie auth since v1.8.0) ----------------------
@@ -1707,22 +1881,32 @@ LOGIN_HTML = """<!DOCTYPE html>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #0f172a; color: #e2e8f0; font-size: 15px; line-height: 1.5; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
-  .card { width: 100%; max-width: 360px; background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 24px 20px; box-shadow: 0 2px 10px rgba(0, 0, 0, .35); }
-  h1 { margin: 0 0 4px; font-size: 18px; }
-  p { margin: 0 0 16px; font-size: 13px; color: #94a3b8; }
-  input[type="password"] { width: 100%; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px; font-size: 15px; background: #273449; color: #e2e8f0; margin-bottom: 12px; }
-  button { width: 100%; border: 1px solid #0284c7; background: #0284c7; color: #fff; border-radius: 8px; padding: 10px 12px; font-size: 15px; cursor: pointer; }
+  .card { width: 100%; max-width: 380px; background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 28px 24px 22px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); }
+  .bar { width: 40px; height: 4px; border-radius: 2px; background: #38bdf8; margin-bottom: 16px; }
+  h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; letter-spacing: .5px; }
+  p.sub { margin: 0 0 20px; font-size: 13px; color: #94a3b8; }
+  input[type="password"] { width: 100%; border: 1px solid #334155; border-radius: 8px; padding: 11px 12px; font-size: 15px; background: #273449; color: #e2e8f0; margin-bottom: 12px; }
+  input[type="password"]:focus { border-color: #38bdf8; outline: none; box-shadow: 0 0 0 2px rgba(56, 189, 248, .25); }
+  button { width: 100%; border: 1px solid #38bdf8; background: #38bdf8; color: #0f172a; font-weight: 600; border-radius: 8px; padding: 11px 12px; font-size: 15px; cursor: pointer; }
+  button:hover { background: #7dd3fc; border-color: #7dd3fc; }
   button:disabled { opacity: .5; cursor: default; }
   .err { color: #f87171; background: rgba(248, 113, 113, .15); border-radius: 8px; padding: 8px 10px; font-size: 13px; margin-top: 12px; display: none; }
+  .foot { margin-top: 18px; font-size: 12px; color: #64748b; text-align: center; }
+  @media (max-width: 420px) {
+    .card { padding: 24px 18px 20px; }
+    h1 { font-size: 20px; }
+  }
 </style>
 </head>
 <body>
 <div class="card">
+  <div class="bar"></div>
   <h1>小米8 监控面板</h1>
-  <p>请输入面板密码登录。</p>
+  <p class="sub">请输入面板密码登录。</p>
   <input type="password" id="pw" autocomplete="current-password" placeholder="面板密码" autofocus>
   <button id="loginBtn">登录</button>
   <div class="err" id="err"></div>
+  <div class="foot">仅供家庭内网 / 授权访问使用</div>
 </div>
 <script>
 (function () {
@@ -2084,6 +2268,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/routing/remove":
             data = self._read_json_body()
             self._send_json(routing_remove(data.get("id", "")))
+            return
+        if self.path == "/api/routing/fetch":
+            data = self._read_json_body()
+            self._send_json(routing_fetch(data.get("url", "")))
+            return
+        if self.path == "/api/routing/refetch":
+            self._send_json(routing_refetch())
             return
         self.send_response(404)
         self.end_headers()

@@ -218,6 +218,14 @@
       <select id="routeNode" style="display:none"></select>
       <button class="primary" id="routeAddBtn">添加规则</button>
     </div>
+    <div class="row" style="margin-top:8px">
+      <input type="text" id="routeSourceUrl" autocomplete="off" placeholder="粘贴规则文件链接（JSON 或每行一条）">
+      <button id="routeFetchBtn">拉取并导入</button>
+    </div>
+    <div class="row" id="routeSourceRow" style="display:none;margin-top:8px">
+      <span class="muted">已保存来源：<span id="routeSourceHost"></span></span>
+      <button id="routeRefetchBtn">重新拉取</button>
+    </div>
     <div id="routeMsg"></div>
     <div id="routeList"><p class="muted">加载中…</p></div>
   </section>
@@ -1066,6 +1074,17 @@
         nodeSel.appendChild(opt);
       });
       if (cur) nodeSel.value = cur;
+      // Saved rules-file source: show only its host, never the full URL.
+      var srcRow = document.getElementById("routeSourceRow");
+      var srcHost = document.getElementById("routeSourceHost");
+      if (d.source_url) {
+        var a = document.createElement("a");
+        a.href = d.source_url;
+        srcHost.textContent = a.hostname || d.source_url;
+        srcRow.style.display = "";
+      } else {
+        srcRow.style.display = "none";
+      }
       box.innerHTML = "";
       if (!routeRules.length) {
         box.innerHTML = '<p class="muted">还没有自定义分流规则。</p>';
@@ -1156,6 +1175,78 @@
     }).catch(function () {
       showRouteMsg("连不上本机面板接口，请刷新页面重试。", true);
       loadRouting();
+    });
+  }
+
+  function showRouteCounts(d) {
+    // Shared result line for fetch / refetch counts.
+    if (d.restarted) {
+      return "已导入 " + d.added + " 条，跳过重复 " + d.skipped_duplicate + " 条，无效 " + d.skipped_invalid + " 条，网关正在重启…";
+    }
+    if (d.note === "no_new_rules") {
+      return "没有新规则可导入（跳过重复 " + d.skipped_duplicate + " 条，无效 " + d.skipped_invalid + " 条），网关没有改动。";
+    }
+    return "已导入 " + d.added + " 条，跳过重复 " + d.skipped_duplicate + " 条，无效 " + d.skipped_invalid + " 条；网关没能自动重启，请在小米8 Termux 里运行：<pre class=\"cmd\">" + escHtml(d.restart_cmd || "") + "</pre>";
+  }
+  function fetchRoutingSource() {
+    var url = document.getElementById("routeSourceUrl").value.trim();
+    var btn = document.getElementById("routeFetchBtn");
+    if (!url) { showRouteMsg("请先粘贴规则文件链接。", true); return; }
+    btn.disabled = true;
+    btn.textContent = "拉取中…";
+    showRouteMsg("", false);
+    fetch("/api/routing/fetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: url })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      btn.textContent = "拉取并导入";
+      if (!d.ok) {
+        var m = d.error === "bad_url" ? "链接不对，请粘贴 http:// 或 https:// 开头的链接。" :
+                d.error === "fetch_failed" ? "拉取失败，检查小米8能不能打开这个链接。" :
+                d.error === "config_invalid" ? "导入失败：网关配置校验不过。" + (d.detail ? "（" + escHtml(d.detail) + "）" : "") :
+                "导入失败，请重试。";
+        showRouteMsg(m, true);
+        return;
+      }
+      document.getElementById("routeSourceUrl").value = "";
+      showRouteMsg(showRouteCounts(d), false);
+      loadRouting();
+      loadProxy();
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "拉取并导入";
+      showRouteMsg("连不上本机面板接口，请刷新页面重试。", true);
+    });
+  }
+  function refetchRoutingSource() {
+    var btn = document.getElementById("routeRefetchBtn");
+    btn.disabled = true;
+    btn.textContent = "拉取中…";
+    showRouteMsg("", false);
+    fetch("/api/routing/refetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({})
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      btn.textContent = "重新拉取";
+      if (!d.ok) {
+        var m = d.error === "no_source" ? "还没有保存过规则来源，请先粘贴链接拉取一次。" :
+                d.error === "fetch_failed" ? "拉取失败，检查小米8能不能打开这个链接。" :
+                d.error === "config_invalid" ? "导入失败：网关配置校验不过。" + (d.detail ? "（" + escHtml(d.detail) + "）" : "") :
+                "导入失败，请重试。";
+        showRouteMsg(m, true);
+        return;
+      }
+      showRouteMsg(showRouteCounts(d), false);
+      loadRouting();
+      loadProxy();
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "重新拉取";
+      showRouteMsg("连不上本机面板接口，请刷新页面重试。", true);
     });
   }
 
@@ -1267,6 +1358,8 @@
       (this.value === "node") ? "" : "none";
   });
   document.getElementById("routeAddBtn").addEventListener("click", addRoutingRule);
+  document.getElementById("routeFetchBtn").addEventListener("click", fetchRoutingSource);
+  document.getElementById("routeRefetchBtn").addEventListener("click", refetchRoutingSource);
 
   document.getElementById("updateBtn").addEventListener("click", function () {
     var btn = document.getElementById("updateBtn");
