@@ -50,6 +50,10 @@ Endpoints:
                      into [{name, tag, address, port, uuid, security,
                      type, sni, fp, pbk, sid, flow, path, host}].
                      Non-VLESS lines and malformed links are skipped.
+  POST /api/nodes/ping {"nodes": [{address, port}, ...]}
+                     -> TCP-connect latency per node (concurrent, 3s
+                     timeout): {"ok": True, "results": [ms or -1, ...]}.
+                     Address+port only — no UUIDs, no subscription URL.
   GET /api/gateway  -> current gateway outbounds [{tag, protocol,
                      address, port}] + balancer selector tags +
                      panel-added (custom) tags.
@@ -65,6 +69,7 @@ Run on the Mi8 (Termux):
 Then open http://192.168.5.200:8080 in a browser on the LAN.
 """
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -75,7 +80,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 # Public GitHub repo holding the latest dashboard files (no secrets).
 # The parent creates repo ZhangAnAn0106/mi8-dashboard (branch main) and
@@ -682,6 +687,61 @@ def fetch_sub_nodes(sub_url):
     return {"ok": True, "nodes": nodes}
 
 
+# --- Node latency test --------------------------------------------------------
+# TCP-connect timing for subscription nodes, so the user can see which
+# node is fastest before adding it to the gateway. The request carries
+# address+port only — no UUIDs, no subscription URL, nothing sensitive.
+# Nodes are tested concurrently so a full 61-node list finishes in
+# seconds; each connect has a 3-second timeout.
+
+PING_TIMEOUT = 3
+PING_WORKERS = 20
+
+
+def _ping_one(target):
+    """TCP-connect to (address, port); return connect ms, or -1 on any
+    failure (timeout, DNS failure, refused)."""
+    address, port = target
+    try:
+        start = time.monotonic()
+        with socket.create_connection((address, port), timeout=PING_TIMEOUT):
+            return int(round((time.monotonic() - start) * 1000))
+    except Exception:
+        return -1
+
+
+def ping_nodes(nodes):
+    """Ping a list of {"address": ..., "port": ...} dicts. Returns
+    {"ok": True, "results": [ms or -1, ...]} in request order."""
+    targets = []
+    for n in nodes:
+        if not isinstance(n, dict):
+            targets.append(None)
+            continue
+        try:
+            port = int(n.get("port"))
+        except Exception:
+            port = None
+        address = n.get("address")
+        if not address or not port or not (1 <= port <= 65535):
+            targets.append(None)
+        else:
+            targets.append((str(address), port))
+    results = []
+    with ThreadPoolExecutor(max_workers=PING_WORKERS) as pool:
+        futures = [pool.submit(_ping_one, t) if t is not None else None
+                   for t in targets]
+        for f in futures:
+            if f is None:
+                results.append(-1)
+            else:
+                try:
+                    results.append(f.result())
+                except Exception:
+                    results.append(-1)
+    return {"ok": True, "results": results}
+
+
 def _load_gw_config():
     """Read ~/xray/config-gw.json. Returns the dict or None."""
     try:
@@ -729,8 +789,11 @@ def _validate_gw_config(path):
 def _write_gw_config_validated(cfg):
     """Write cfg to a temp file, validate with xray -test, and replace
     the live config only if valid. Returns (ok, detail). A broken config
-    is never left in place."""
-    tmp = GW_CONFIG + ".new"
+    is never left in place.
+    NOTE: the temp file MUST end in .json — Xray decides the config
+    format from the file extension, and a ".new" suffix is not a
+    recognized format (xray -test fails with "Failed to get format")."""
+    tmp = GW_CONFIG + ".tmp.json"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
@@ -1065,6 +1128,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "fetch_failed"})
                 return
             self._send_json(fetch_sub_nodes(sub))
+            return
+        if self.path == "/api/nodes/ping":
+            data = self._read_json_body()
+            nodes = data.get("nodes")
+            if not isinstance(nodes, list) or not nodes:
+                self._send_json({"ok": False, "error": "bad_request"})
+                return
+            self._send_json(ping_nodes(nodes))
             return
         if self.path == "/api/gateway/add":
             data = self._read_json_body()

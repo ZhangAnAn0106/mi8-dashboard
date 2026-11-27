@@ -21,6 +21,8 @@
     --purple-bg: rgba(192, 132, 252, .15);
     --red: #f87171;
     --red-bg: rgba(248, 113, 113, .15);
+    --yellow: #facc15;
+    --yellow-bg: rgba(250, 204, 21, .15);
   }
   body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.5; overflow-x: hidden; }
   header { background: #0b1220; color: #fff; padding: 14px 16px; position: sticky; top: 0; z-index: 10; border-bottom: 1px solid var(--border); }
@@ -79,6 +81,11 @@
   .bar-wrap { height: 8px; border-radius: 999px; background: #0b1220; overflow: hidden; margin: 8px 0; }
   .bar-fill { height: 100%; border-radius: 999px; background: var(--accent); width: 0%; transition: width .3s; }
   .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--blue-bg); color: var(--blue); white-space: nowrap; }
+  .lat { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .lat.good { background: var(--green-bg); color: var(--green); }
+  .lat.mid { background: var(--yellow-bg); color: var(--yellow); }
+  .lat.slow { background: var(--red-bg); color: var(--red); }
+  .lat.timeout { background: rgba(148, 163, 184, .15); color: var(--muted); }
   button.small { padding: 4px 10px; font-size: 12px; }
   button.danger { background: var(--red-bg); border-color: #7f1d1d; color: var(--red); }
   pre.cmd { background: #0b1220; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; margin: 8px 0; }
@@ -154,12 +161,13 @@
     <div class="row">
       <input type="password" id="nodeSub" autocomplete="off" placeholder="粘贴订阅链接">
       <button class="primary" id="fetchNodesBtn">拉取订阅节点</button>
+      <button id="pingBtn" disabled>测延时</button>
     </div>
-    <p class="muted">订阅链接只保存在本页浏览器的会话里（和剩余流量共用同一个）；只有点“拉取订阅节点”时才会拉取一次，自动刷新不会拉取。</p>
+    <p class="muted">订阅链接只保存在本页浏览器的会话里（和剩余流量共用同一个）；只有点“拉取订阅节点”时才会拉取一次，自动刷新不会拉取。点“测延时”可以测每个节点的延时（只测当前列表，不会自动测）。</p>
     <div id="nodeListErr"></div>
     <div id="subNodeList" class="table-wrap" style="display:none;max-height:300px">
       <table>
-        <thead><tr><th>名称</th><th>协议</th><th>地址</th><th></th></tr></thead>
+        <thead><tr><th>名称</th><th>延时</th><th>协议</th><th>地址</th><th></th></tr></thead>
         <tbody id="subNodeBody"></tbody>
       </table>
     </div>
@@ -465,6 +473,88 @@
     });
   }
 
+  // Subscription node list (kept in memory only; latency is session-only).
+  var subNodes = [];
+
+  function latencyBadge(ms) {
+    var span = document.createElement("span");
+    if (ms < 0) { span.className = "lat timeout"; span.textContent = "超时"; }
+    else if (ms < 200) { span.className = "lat good"; span.textContent = ms + " ms"; }
+    else if (ms <= 500) { span.className = "lat mid"; span.textContent = ms + " ms"; }
+    else { span.className = "lat slow"; span.textContent = ms + " ms"; }
+    return span;
+  }
+
+  function renderSubNodes() {
+    var tb = document.getElementById("subNodeBody");
+    tb.innerHTML = "";
+    var joinedTag = {};
+    var joinedAddr = {};
+    if (gwState && gwState.ok) {
+      (gwState.outbounds || []).forEach(function (ob) {
+        joinedTag[ob.tag] = true;
+        if (ob.address) joinedAddr[ob.address + ":" + ob.port] = true;
+      });
+    }
+    subNodes.forEach(function (n) {
+      var tr = document.createElement("tr");
+      var td1 = document.createElement("td"); td1.className = "domain"; td1.textContent = n.name || "-"; td1.title = n.name || "";
+      var tdLat = document.createElement("td");
+      if (typeof n.latency === "number") tdLat.appendChild(latencyBadge(n.latency));
+      else tdLat.textContent = "—";
+      var td2 = document.createElement("td"); td2.textContent = "VLESS · " + (n.type || "tcp") + " · " + (n.security || "none");
+      var td3 = document.createElement("td"); td3.className = "ip"; td3.textContent = n.address + ":" + n.port;
+      var td4 = document.createElement("td");
+      var b = document.createElement("button");
+      b.className = "small primary";
+      if (joinedTag[n.tag] || joinedAddr[n.address + ":" + n.port]) {
+        b.disabled = true; b.textContent = "已加入";
+      } else {
+        b.textContent = "加入网关";
+        b.addEventListener("click", function () { addGatewayNode(n, b); });
+      }
+      td4.appendChild(b);
+      tr.appendChild(td1); tr.appendChild(tdLat); tr.appendChild(td2); tr.appendChild(td3); tr.appendChild(td4);
+      tb.appendChild(tr);
+    });
+  }
+
+  // Latency test: TCP-connect timing per node, run ONLY when the user
+  // presses 测延时 — never on page load, list fetch, or auto-refresh.
+  // After testing, the list is sorted fastest-first (timeouts last).
+  function testLatency() {
+    var btn = document.getElementById("pingBtn");
+    var errBox = document.getElementById("nodeListErr");
+    if (!subNodes.length) return;
+    btn.disabled = true;
+    btn.textContent = "测速中…";
+    errBox.innerHTML = "";
+    var targets = subNodes.map(function (n) { return { address: n.address, port: n.port }; });
+    fetch("/api/nodes/ping", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nodes: targets })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      btn.textContent = "测延时";
+      if (!d.ok || !Array.isArray(d.results) || d.results.length !== subNodes.length) {
+        errBox.innerHTML = '<div class="err">测速失败，请重试。</div>';
+        return;
+      }
+      subNodes.forEach(function (n, i) { n.latency = d.results[i]; });
+      subNodes.sort(function (a, b) {
+        var la = (typeof a.latency === "number" && a.latency >= 0) ? a.latency : 1e9;
+        var lb = (typeof b.latency === "number" && b.latency >= 0) ? b.latency : 1e9;
+        return la - lb;
+      });
+      renderSubNodes();
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "测延时";
+      errBox.innerHTML = '<div class="err">测速失败，请重试。</div>';
+    });
+  }
+
   function fetchSubNodes() {
     var input = document.getElementById("nodeSub");
     var errBox = document.getElementById("nodeListErr");
@@ -492,49 +582,30 @@
       btn.disabled = false;
       btn.textContent = "拉取订阅节点";
       if (!d.ok) {
+        subNodes = [];
+        document.getElementById("pingBtn").disabled = true;
         listWrap.style.display = "none";
         errBox.innerHTML = '<div class="err">拉取订阅失败，检查小米8能不能打开订阅链接（可能需要先开小米8自己的代理）。</div>';
         return;
       }
       var nodes = d.nodes || [];
-      var tb = document.getElementById("subNodeBody");
-      tb.innerHTML = "";
       if (!nodes.length) {
+        subNodes = [];
+        document.getElementById("pingBtn").disabled = true;
         listWrap.style.display = "none";
         errBox.innerHTML = '<div class="err">订阅里没有 VLESS 节点。</div>';
         return;
       }
       errBox.innerHTML = "";
       listWrap.style.display = "block";
-      var joinedTag = {};
-      var joinedAddr = {};
-      if (gwState && gwState.ok) {
-        (gwState.outbounds || []).forEach(function (ob) {
-          joinedTag[ob.tag] = true;
-          if (ob.address) joinedAddr[ob.address + ":" + ob.port] = true;
-        });
-      }
-      nodes.forEach(function (n) {
-        var tr = document.createElement("tr");
-        var td1 = document.createElement("td"); td1.className = "domain"; td1.textContent = n.name || "-"; td1.title = n.name || "";
-        var td2 = document.createElement("td"); td2.textContent = "VLESS · " + (n.type || "tcp") + " · " + (n.security || "none");
-        var td3 = document.createElement("td"); td3.className = "ip"; td3.textContent = n.address + ":" + n.port;
-        var td4 = document.createElement("td");
-        var b = document.createElement("button");
-        b.className = "small primary";
-        if (joinedTag[n.tag] || joinedAddr[n.address + ":" + n.port]) {
-          b.disabled = true; b.textContent = "已加入";
-        } else {
-          b.textContent = "加入网关";
-          b.addEventListener("click", function () { addGatewayNode(n, b); });
-        }
-        td4.appendChild(b);
-        tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3); tr.appendChild(td4);
-        tb.appendChild(tr);
-      });
+      subNodes = nodes;
+      document.getElementById("pingBtn").disabled = false;
+      renderSubNodes();
     }).catch(function () {
       btn.disabled = false;
       btn.textContent = "拉取订阅节点";
+      subNodes = [];
+      document.getElementById("pingBtn").disabled = true;
       listWrap.style.display = "none";
       errBox.innerHTML = '<div class="err">连不上本机面板接口，请刷新页面重试。</div>';
     });
@@ -768,6 +839,7 @@
   document.getElementById("refreshBtn").addEventListener("click", refreshAll);
   document.getElementById("autoToggle").addEventListener("change", startAuto);
   document.getElementById("fetchNodesBtn").addEventListener("click", fetchSubNodes);
+  document.getElementById("pingBtn").addEventListener("click", testLatency);
 
   document.getElementById("trafficBtn").addEventListener("click", function () {
     var v = document.getElementById("trafficSub").value.trim();
