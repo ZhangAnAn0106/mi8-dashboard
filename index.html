@@ -232,6 +232,25 @@
       <button id="gwPingBtn">测延时</button>
     </div>
     <div id="gwMsg"></div>
+    <h3 style="font-size:14px;margin:12px 0 6px">均衡器设置</h3>
+    <div class="row">
+      <label class="muted" for="balInterval">探测间隔</label>
+      <select id="balInterval">
+        <option value="15s">15 秒</option>
+        <option value="30s">30 秒</option>
+        <option value="1m">1 分钟</option>
+        <option value="2m">2 分钟</option>
+      </select>
+      <label class="muted" for="balStrategy">选节点方式</label>
+      <select id="balStrategy">
+        <option value="leastPing">按延时</option>
+        <option value="leastLoad">按延时+负载</option>
+        <option value="random">随机</option>
+      </select>
+      <button class="primary" id="balSaveBtn">保存</button>
+    </div>
+    <p class="muted">探测间隔越短，节点变差时切得越快；按延时+负载会把流量分摊到各节点，不再全挤到延时最低的一条上。</p>
+    <div id="balMsg"></div>
     <h3 style="font-size:14px;margin:12px 0 6px">从订阅选节点</h3>
     <div class="row">
       <input type="password" id="nodeSub" autocomplete="off" placeholder="粘贴订阅链接">
@@ -757,6 +776,70 @@
     }).catch(function () {
       btn.disabled = false;
       btn.textContent = "测延时";
+    });
+  }
+
+  // Balancer settings (v1.9.0): probe interval + strategy, changed
+  // in the panel instead of a Termux script. Loaded once at startup
+  // (not on the 30s auto-refresh) and after a successful save.
+  function loadBalancer() {
+    return fetch("/api/balancer").then(function (r) { return r.json(); }).then(function (d) {
+      if (!d.ok) return;
+      var iv = document.getElementById("balInterval");
+      var st = document.getElementById("balStrategy");
+      if (d.probe_interval) {
+        var found = false;
+        for (var i = 0; i < iv.options.length; i++) {
+          if (iv.options[i].value === d.probe_interval) { found = true; break; }
+        }
+        if (found) iv.value = d.probe_interval;
+      }
+      if (d.strategy) {
+        var foundSt = false;
+        for (var j = 0; j < st.options.length; j++) {
+          if (st.options[j].value === d.strategy) { foundSt = true; break; }
+        }
+        if (foundSt) st.value = d.strategy;
+      }
+    }).catch(function () {});
+  }
+
+  function showBalMsg(html, isErr) {
+    var m = document.getElementById("balMsg");
+    m.innerHTML = html ? ('<div class="' + (isErr ? "err" : "ok") + '">' + html + "</div>") : "";
+  }
+
+  function saveBalancer(btn) {
+    var interval = document.getElementById("balInterval").value;
+    var strategy = document.getElementById("balStrategy").value;
+    btn.disabled = true;
+    btn.textContent = "保存中…";
+    showBalMsg("", false);
+    fetch("/api/balancer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ probe_interval: interval, strategy: strategy })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      btn.textContent = "保存";
+      if (!d.ok) {
+        var m = d.error === "config_invalid" ? "保存失败：网关配置校验不过。" + (d.detail ? "（" + escHtml(d.detail) + "）" : "") :
+                d.error === "bad_request" ? "间隔或方式不对，请检查。" :
+                "保存失败，请重试。";
+        showBalMsg(m, true);
+        return;
+      }
+      var stratCn = strategy === "leastLoad" ? "按延时+负载" : strategy === "random" ? "随机" : "按延时";
+      if (d.restarted) {
+        showBalMsg("已改成探测间隔 " + escHtml(interval) + "、" + stratCn + "，网关正在重启…", false);
+      } else {
+        showBalMsg("已改成探测间隔 " + escHtml(interval) + "、" + stratCn + "，网关没能自动重启，请在小米8 Termux 里运行：<pre class=\"cmd\">" + escHtml(d.restart_cmd || "") + "</pre>", false);
+      }
+      loadBalancer();
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "保存";
+      showBalMsg("连不上本机面板接口，请刷新页面重试。", true);
     });
   }
 
@@ -1651,6 +1734,10 @@
 
   document.getElementById("gwPingBtn").addEventListener("click", testGatewayLatency);
 
+  document.getElementById("balSaveBtn").addEventListener("click", function () {
+    saveBalancer(this);
+  });
+
   document.getElementById("aghRestartBtn").addEventListener("click", function () {
     restartAgh(this);
   });
@@ -1797,6 +1884,7 @@
   loadVersion();
   refreshAll();
   loadRouting();
+  loadBalancer();
   loadSpeed();
   setInterval(loadSpeed, 2000);
   startAuto();

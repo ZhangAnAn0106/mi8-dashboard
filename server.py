@@ -102,15 +102,21 @@ no HTTPS, so the password travels in plaintext.
   POST /api/gateway/select {"tag": "..."} -> pin the gateway to one
                      node (balancer + observatory selectors become
                      just that tag). POST /api/gateway/auto -> restore
-                     automatic leastPing balancing over all VLESS
-                     nodes. The selection is recorded in
-                     gateway-selection.json. gateway_add respects a
-                     manual pin (new nodes do not join the selectors);
-                     gateway_remove of the pinned node falls back to
-                     auto. POST /api/gateway/restart -> restart the
-                     gateway Xray (same su path). POST /api/agh/restart
-                     -> restart AdGuard Home (kill the process and its
-                     keep-alive loop, then start a fresh agh.sh).
+                     automatic balancing over all VLESS nodes. The
+                     selection is recorded in gateway-selection.json.
+                     gateway_add respects a manual pin (new nodes do
+                     not join the selectors); gateway_remove of the
+                     pinned node falls back to auto. POST
+                     /api/gateway/restart -> restart the gateway Xray
+                     (same su path). POST /api/agh/restart -> restart
+                     AdGuard Home (kill the process and its keep-alive
+                     loop, then start a fresh agh.sh).
+  GET /api/balancer -> current observatory probeInterval + balancer
+                     strategy. POST /api/balancer {"probe_interval":
+                     "30s", "strategy": "leastPing"|"leastLoad"|
+                     "random"} -> set both (leastLoad scores nodes by
+                     latency AND connection count), validate with
+                     xray -test, then restart the gateway.
   GET /api/routing  -> panel routing rules + VLESS node tags.
   POST /api/routing/add {"domain": "...", "action": "direct"|"proxy"|
                      "block"|"node", "node_tag": "..."} -> add a
@@ -159,7 +165,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.8.9"
+VERSION = "1.9.0"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -1364,6 +1370,82 @@ def read_gateway():
             "selection": _load_gateway_selection(cfg)}
 
 
+# Balancer tuning (v1.9.0): the panel can change the observatory probe
+# interval and the balancer strategy directly, no Termux script needed.
+BALANCER_BASELINE = "150ms"
+BALANCER_EXPECTED = 10
+BALANCER_STRATEGIES = ("leastPing", "leastLoad", "random")
+
+
+def read_balancer():
+    """Current observatory probe interval + balancer strategy."""
+    cfg = _load_gw_config()
+    if cfg is None:
+        return {"ok": False, "error": "config_unreadable"}
+    obs = cfg.get("observatory") or {}
+    strategy = "leastPing"
+    routing = cfg.get("routing") or {}
+    for b in routing.get("balancers") or []:
+        if isinstance(b, dict):
+            s = b.get("strategy") or {}
+            if isinstance(s, dict) and s.get("type"):
+                strategy = s.get("type")
+            break
+    return {"ok": True, "probe_interval": obs.get("probeInterval", ""),
+            "strategy": strategy}
+
+
+def update_balancer(probe_interval, strategy):
+    """Set the observatory probe interval and the balancer strategy.
+    leastLoad scores each node by latency AND current connection count,
+    so traffic spreads instead of piling onto the lowest-ping node.
+    Validates with the real xray before replacing the live config,
+    then restarts the gateway."""
+    import re
+    if not isinstance(probe_interval, str) or not re.match(r"^\d+[sm]$", probe_interval):
+        return {"ok": False, "error": "bad_request"}
+    num = int(probe_interval[:-1])
+    secs = num if probe_interval[-1] == "s" else num * 60
+    if secs < 10 or secs > 600:
+        return {"ok": False, "error": "bad_request"}
+    if strategy not in BALANCER_STRATEGIES:
+        return {"ok": False, "error": "bad_request"}
+    cfg = _load_gw_config()
+    if cfg is None:
+        return {"ok": False, "error": "config_unreadable"}
+    obs = cfg.get("observatory")
+    if not isinstance(obs, dict):
+        return {"ok": False, "error": "bad_request"}
+    obs["probeInterval"] = probe_interval
+    routing = cfg.get("routing") or {}
+    balancers = routing.get("balancers") or []
+    if not balancers:
+        return {"ok": False, "error": "bad_request"}
+    for b in balancers:
+        if not isinstance(b, dict):
+            continue
+        selector = b.get("selector") or []
+        n = len(selector) if selector else 2
+        if strategy == "leastLoad":
+            b["strategy"] = {"type": "leastLoad", "settings": {
+                "cost": 0,
+                "baselines": [BALANCER_BASELINE] * n,
+                "expected": BALANCER_EXPECTED}}
+        elif strategy == "leastPing":
+            b["strategy"] = {"type": "leastPing"}
+        else:
+            b["strategy"] = {"type": "random"}
+    ok, detail = _write_gw_config_validated(cfg)
+    if not ok:
+        return {"ok": False, "error": "config_invalid", "detail": detail}
+    restarted = _restart_gateway()
+    payload = {"ok": True, "probe_interval": probe_interval,
+               "strategy": strategy, "restarted": restarted}
+    if not restarted:
+        payload["restart_cmd"] = GW_RESTART_CMD
+    return payload
+
+
 def gateway_add(node):
     """Add a subscription node to the gateway config and restart it."""
     if not isinstance(node, dict) or not node.get("uuid") or not node.get("address"):
@@ -2299,6 +2381,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/gateway":
             self._send_json(read_gateway())
             return
+        if self.path == "/api/balancer":
+            self._send_json(read_balancer())
+            return
         if self.path == "/api/routing":
             self._send_json(read_routing())
             return
@@ -2491,6 +2576,11 @@ class Handler(BaseHTTPRequestHandler):
             if not restarted:
                 payload["restart_cmd"] = GW_RESTART_CMD
             self._send_json(payload)
+            return
+        if self.path == "/api/balancer":
+            data = self._read_json_body()
+            self._send_json(update_balancer(data.get("probe_interval", ""),
+                                            data.get("strategy", "")))
             return
         if self.path == "/api/agh/restart":
             self._send_json(restart_agh())
