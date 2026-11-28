@@ -138,10 +138,26 @@ echo ""
 
 # ---------- AdGuard Home ----------
 echo "--- AdGuard Home ---"
-if python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); q=b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05baidu\x03com\x00\x00\x01\x00\x01'; s.sendto(q, ('127.0.0.1', 53)); d,_=s.recvfrom(512); raise SystemExit(0 if len(d)>12 else 1)" 2>/dev/null; then
-  ok "AGH answers DNS query for baidu.com (127.0.0.1)"
-elif python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); q=b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05baidu\x03com\x00\x00\x01\x00\x01'; s.sendto(q, ('192.168.5.200', 53)); d,_=s.recvfrom(512); raise SystemExit(0 if len(d)>12 else 1)" 2>/dev/null; then
-  ok "AGH answers DNS query for baidu.com (192.168.5.200; localhost bind absent)"
+# NOTE: do NOT use python3 -c with inline \x escapes here: /system/bin/sh
+# mangles them and AGH never answers. Use a quoted heredoc so the bytes
+# reach python untouched. Try localhost first, then the LAN IP.
+AGH_OK=$(python3 2>/dev/null <<'PYEOF'
+import socket
+def test(server):
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(5)
+        q = b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05baidu\x03com\x00\x00\x01\x00\x01'
+        s.sendto(q, (server, 53))
+        d, _ = s.recvfrom(512)
+        return len(d) > 12
+    except Exception:
+        return False
+print('ok' if (test('127.0.0.1') or test('192.168.5.200')) else 'fail')
+PYEOF
+)
+if [ "$AGH_OK" = "ok" ]; then
+  ok "AGH answers DNS query for baidu.com"
 else
   fail "AGH did not answer DNS query for baidu.com"
 fi
