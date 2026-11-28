@@ -1,0 +1,247 @@
+#!/bin/sh
+# mi8-healthcheck.sh — comprehensive Mi8 health check.
+# Checks: system resources, core processes, listening ports, gateway
+# (config test, iptables, ip_forward, oom protection), AGH (process +
+# live DNS query + config flags), panel HTTP, Cloudflare Tunnel,
+# autostart scripts, DDNS AAAA, certificates.
+# Read-only: it changes nothing, only reports.
+# Run as root: su -c 'sh /data/data/com.termux/files/home/mi8-healthcheck.sh'
+
+PASS=0
+FAIL=0
+ok() { echo "[OK] $1"; PASS=$((PASS+1)); }
+fail() { echo "[FAIL] $1"; FAIL=$((FAIL+1)); }
+info() { echo "[INFO] $1"; }
+warn() { echo "[WARN] $1"; }
+
+HOME_DIR=/data/data/com.termux/files/home
+XRAY=$HOME_DIR/xray/xray
+GWCFG=$HOME_DIR/xray/config-gw.json
+GWLOG=$HOME_DIR/xray/gw.log
+PANEL_DIR=$HOME_DIR/mi8-dashboard
+CLOUDFLARED_LOG=$HOME_DIR/cloudflared.log
+
+echo "=== Mi8 health check: $(date '+%Y-%m-%d %H:%M:%S') ==="
+echo ""
+
+# ---------- System ----------
+echo "--- System ---"
+info "uptime: $(uptime 2>/dev/null)"
+info "loadavg: $(cat /proc/loadavg 2>/dev/null)"
+if command -v free >/dev/null 2>&1; then
+  info "memory: $(free -m 2>/dev/null | awk 'NR==2{print $3"/"$2" MB used"}')"
+fi
+info "disk /data: $(df -h /data 2>/dev/null | awk 'NR==2{print $4" free of "$2}')"
+if [ -f /sys/class/power_supply/battery/capacity ]; then
+  info "battery: $(cat /sys/class/power_supply/battery/capacity 2>/dev/null)% ($(cat /sys/class/power_supply/battery/status 2>/dev/null))"
+fi
+for z in /sys/class/thermal/thermal_zone0/temp; do
+  if [ -f "$z" ]; then info "thermal_zone0: $(( $(cat "$z" 2>/dev/null) / 1000 )) C"; break; fi
+done
+echo ""
+
+# ---------- Processes ----------
+echo "--- Processes ---"
+if [ -n "$(pgrep -f AdGuardHome 2>/dev/null)" ]; then
+  ok "AdGuardHome running (pid $(pgrep -f AdGuardHome 2>/dev/null | head -1))"
+else
+  fail "AdGuardHome NOT running"
+fi
+# Gateway Xray — exactly 1. Use config-g[w] so pgrep never counts itself.
+N=$(pgrep -f "xray.*config-g[w]" 2>/dev/null | wc -l)
+if [ "$N" = "1" ]; then
+  ok "gateway Xray: exactly 1 instance"
+else
+  fail "gateway Xray instances: $N (expected 1)"
+fi
+if [ -n "$(pgrep -f "mi8-dashboard/server.py" 2>/dev/null)" ]; then
+  ok "mi8-dashboard running"
+else
+  fail "mi8-dashboard NOT running"
+fi
+if [ -n "$(pgrep -f cloudflared 2>/dev/null)" ]; then
+  ok "cloudflared running"
+else
+  fail "cloudflared NOT running"
+fi
+if [ -n "$(pgrep -f "mi8-mem-watch" 2>/dev/null)" ]; then
+  ok "mi8-mem-watch running"
+else
+  warn "mi8-mem-watch not running (memory protection may lapse)"
+fi
+echo ""
+
+# ---------- Listening ports ----------
+echo "--- Listening ports ---"
+for spec in "53:AGH DNS" "12346:gateway Xray" "12347:gateway local HTTP proxy" "8080:mi8-dashboard" "18080:AGH admin"; do
+  port=${spec%%:*}; name=${spec#*:}
+  if ss -tln 2>/dev/null | grep -q ":$port "; then
+    ok "port $port ($name) listening"
+  else
+    fail "port $port ($name) NOT listening"
+  fi
+done
+echo ""
+
+# ---------- Gateway ----------
+echo "--- Gateway ---"
+if [ -x "$XRAY" ] && [ -f "$GWCFG" ]; then
+  if "$XRAY" -test -config "$GWCFG" 2>&1 | grep -q "Configuration OK"; then
+    ok "xray -test: Configuration OK"
+  else
+    fail "xray -test failed (see output above)"
+  fi
+else
+  fail "xray binary or config-gw.json missing"
+fi
+if [ "$(sysctl -n net.ipv4.ip_forward 2>/dev/null)" = "1" ]; then
+  ok "ip_forward=1"
+else
+  fail "ip_forward != 1"
+fi
+if iptables -t nat -L PREROUTING -n 2>/dev/null | grep -q "REDIRECT.*12346"; then
+  ok "iptables REDIRECT to 12346 present"
+else
+  fail "iptables REDIRECT to 12346 missing"
+fi
+if iptables -t nat -L PREROUTING -n 2>/dev/null | grep -q "dpt:853"; then
+  ok "iptables TCP 853 RETURN present (DoT bypass)"
+else
+  fail "iptables TCP 853 RETURN missing"
+fi
+if iptables -t nat -L POSTROUTING -n 2>/dev/null | grep -qi "MASQUERADE"; then
+  ok "iptables MASQUERADE present"
+else
+  fail "iptables MASQUERADE missing"
+fi
+if iptables -t nat -L PREROUTING -n 2>/dev/null | grep -qi "mac-source"; then
+  warn "MAC bypass rules still present in PREROUTING (expected 0, tablets use static IP 5.1)"
+else
+  ok "no MAC bypass rules in PREROUTING (tablets use static IP 5.1)"
+fi
+for p in $(pgrep -f AdGuardHome 2>/dev/null); do
+  adj=$(cat "/proc/$p/oom_score_adj" 2>/dev/null)
+  if [ "$adj" = "-1000" ]; then ok "AdGuardHome oom_score_adj=-1000"; else warn "AdGuardHome oom_score_adj=$adj (expected -1000)"; fi
+done
+for p in $(pgrep -f "xray.*config-g[w]" 2>/dev/null); do
+  adj=$(cat "/proc/$p/oom_score_adj" 2>/dev/null)
+  if [ "$adj" = "-1000" ]; then ok "gateway Xray oom_score_adj=-1000"; else warn "gateway Xray oom_score_adj=$adj (expected -1000)"; fi
+done
+if [ -f "$GWLOG" ]; then
+  if tail -50 "$GWLOG" 2>/dev/null | grep -qi "fatal\|panic"; then
+    warn "gw.log tail contains fatal/panic"
+  else
+    ok "gw.log tail: no fatal/panic in last 50 lines"
+  fi
+fi
+echo ""
+
+# ---------- AdGuard Home ----------
+echo "--- AdGuard Home ---"
+if python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3); q=b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05baidu\x03com\x00\x00\x01\x00\x01'; s.sendto(q, ('127.0.0.1', 53)); d,_=s.recvfrom(512); raise SystemExit(0 if len(d)>12 else 1)" 2>/dev/null; then
+  ok "AGH answers DNS query for baidu.com"
+else
+  fail "AGH did not answer DNS query for baidu.com"
+fi
+AGHCFG=""
+for c in "$HOME_DIR/AdGuardHome.yaml" "$HOME_DIR/.config/AdGuardHome/AdGuardHome.yaml" "$HOME_DIR/AdGuardHome/AdGuardHome.yaml"; do
+  [ -f "$c" ] && AGHCFG="$c" && break
+done
+if [ -n "$AGHCFG" ]; then
+  info "AGH config: $AGHCFG"
+  if grep -A2 "^dhcp:" "$AGHCFG" 2>/dev/null | grep -q "enabled: false"; then ok "AGH dhcp.enabled=false"; else warn "AGH dhcp.enabled not confirmed false"; fi
+  if grep -q "parental_enabled: false" "$AGHCFG" 2>/dev/null; then ok "AGH parental_enabled=false"; else warn "AGH parental_enabled not false"; fi
+  if grep -q "safebrowsing_enabled: false" "$AGHCFG" 2>/dev/null; then ok "AGH safebrowsing_enabled=false"; else warn "AGH safebrowsing_enabled not false"; fi
+else
+  warn "AGH config file not found in known paths (skipped flag checks)"
+fi
+echo ""
+
+# ---------- Panel ----------
+echo "--- Panel ---"
+if command -v curl >/dev/null 2>&1; then
+  code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 http://127.0.0.1:8080/login 2>/dev/null)
+  if [ "$code" = "200" ]; then ok "panel /login returns HTTP 200"; else fail "panel /login HTTP $code (expected 200)"; fi
+  ver=$(curl -s --max-time 5 http://127.0.0.1:8080/api/version 2>/dev/null)
+  info "panel /api/version: $ver"
+else
+  warn "curl not found, skipped panel HTTP check"
+fi
+echo ""
+
+# ---------- Cloudflare Tunnel ----------
+echo "--- Cloudflare Tunnel ---"
+if [ -f "$HOME_DIR/.cloudflared/config.yml" ]; then
+  ok "cloudflared config.yml exists"
+else
+  fail "cloudflared config.yml missing"
+fi
+if [ -f "$CLOUDFLARED_LOG" ]; then
+  if grep -q "Registered tunnel connection" "$CLOUDFLARED_LOG" 2>/dev/null; then
+    ok "cloudflared log shows registered tunnel connection"
+  else
+    warn "cloudflared log has no 'Registered tunnel connection'"
+  fi
+  if tail -20 "$CLOUDFLARED_LOG" 2>/dev/null | grep -qi "error\|failed"; then
+    warn "cloudflared log tail contains error/failed"
+  fi
+else
+  warn "cloudflared.log not found"
+fi
+echo ""
+
+# ---------- Autostart scripts ----------
+echo "--- Autostart scripts (/data/adb/service.d) ---"
+for f in agh.sh gateway.sh mi8-mem-watch.sh mi8-dashboard.sh cloudflared-tunnel.sh ddns-aaaa.sh agh-5am.sh; do
+  p="/data/adb/service.d/$f"
+  if [ -x "$p" ]; then
+    ok "$f present + executable"
+  elif [ -f "$p" ]; then
+    warn "$f present but NOT executable"
+  else
+    fail "$f missing"
+  fi
+done
+if [ -f "$HOME_DIR/restart-gw.sh" ]; then
+  if grep -q "config-g" "$HOME_DIR/restart-gw.sh" && ! grep -q 'pkill -f "config-gw.json"' "$HOME_DIR/restart-gw.sh"; then
+    ok "restart-gw.sh is the fixed version (PID kill, no bare pkill)"
+  else
+    warn "restart-gw.sh may be the OLD version (check for bare pkill)"
+  fi
+else
+  fail "restart-gw.sh missing"
+fi
+echo ""
+
+# ---------- DDNS / IPv6 ----------
+echo "--- DDNS / IPv6 ---"
+IPV6=$(ip -6 addr show wlan0 2>/dev/null | awk '/inet6 240e/ {print $2}' | cut -d/ -f1 | head -1)
+info "Mi8 IPv6 (wlan0, 240e): ${IPV6:-not found}"
+RESOLVED=$(python3 -c "import socket; print([a[4][0] for a in socket.getaddrinfo('dns.1006.ccwu.cc', None, socket.AF_INET6)][0])" 2>/dev/null)
+info "dns.1006.ccwu.cc -> ${RESOLVED:-unresolved}"
+if [ -n "$IPV6" ] && [ -n "$RESOLVED" ]; then
+  if [ "$RESOLVED" = "$IPV6" ]; then
+    ok "DDNS AAAA matches current IPv6"
+  else
+    warn "DDNS AAAA ($RESOLVED) != current IPv6 ($IPV6)"
+  fi
+elif [ -z "$RESOLVED" ]; then
+  warn "could not resolve dns.1006.ccwu.cc"
+fi
+echo ""
+
+# ---------- Certificates ----------
+echo "--- Certificates ---"
+if [ -f "$HOME_DIR/.acme.sh/dns.1006.ccwu.cc_ecc/dns.1006.ccwu.cc.cer" ]; then
+  info "ZeroSSL cert: $(openssl x509 -in "$HOME_DIR/.acme.sh/dns.1006.ccwu.cc_ecc/dns.1006.ccwu.cc.cer" -noout -enddate 2>/dev/null)"
+else
+  warn "ZeroSSL cert file not found at expected path"
+fi
+echo ""
+
+echo "=== Summary: PASS=$PASS FAIL=$FAIL ==="
+if [ "$FAIL" = "0" ]; then
+  echo "All checks passed."
+else
+  echo "There are $FAIL failing check(s) above — see [FAIL] lines."
+fi
