@@ -92,6 +92,20 @@
   pre.cmd { background: #0b1220; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; margin: 8px 0; }
   .gw-node { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .gw-node .grow { flex: 1; min-width: 140px; }
+  /* Collapsible password card: hidden by default, tap to open */
+  details.pw-details { padding: 0; overflow: hidden; }
+  details.pw-details summary { cursor: pointer; padding: 14px 16px; font-size: 15px; font-weight: 600; list-style: none; display: flex; align-items: center; justify-content: space-between; }
+  details.pw-details summary::-webkit-details-marker { display: none; }
+  details.pw-details summary .chev { color: var(--muted); font-size: 13px; }
+  details.pw-details .pw-body { padding: 0 16px 16px; }
+  /* Node cards: coloured left accent so each node reads as its own tile */
+  .node { border-left: 3px solid var(--accent); }
+  .node.aws-node { border-left-color: var(--blue); }
+  .node.tokyo-node { border-left-color: var(--purple); }
+  /* Section titles: a touch more presence */
+  section h2 { letter-spacing: .2px; }
+  .head-title { display: flex; align-items: center; gap: 8px; }
+  .head-title .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px rgba(52, 211, 153, .2); flex: none; }
   /* Tablet (601-1024px): two-column stat grids, rate card spans full width */
   @media (min-width: 601px) and (max-width: 1024px) {
     .counts { grid-template-columns: repeat(2, 1fr); }
@@ -101,21 +115,30 @@
   /* Phone (<=600px): tighter spacing, stacked node cards, full-width forms */
   @media (max-width: 600px) {
     body { font-size: 14px; }
-    header { padding: 12px; }
-    header h1 { font-size: 16px; }
-    .head-btns { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
+    header { padding: 10px 12px; }
+    header h1 { font-size: 17px; }
+    header p { font-size: 11px; }
+    .head-btns { width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
+    .head-btns button { padding: 6px 10px; font-size: 13px; }
+    .head-btns .toggle { font-size: 12px; }
     main { padding: 8px; }
-    section { padding: 12px; border-radius: 12px; }
-    section h2 { font-size: 15px; }
-    .counts { grid-template-columns: repeat(2, 1fr); }
-    .stat-grid { grid-template-columns: repeat(2, 1fr); }
+    section { padding: 14px; border-radius: 14px; margin-bottom: 10px; }
+    section h2 { font-size: 15px; margin-bottom: 8px; }
+    .counts { grid-template-columns: repeat(2, 1fr); gap: 6px; }
+    .stat-grid { grid-template-columns: repeat(2, 1fr); gap: 6px; }
     .stat-grid .stat:last-child { grid-column: span 2; }
+    .count, .stat { padding: 10px 4px; }
     .count b, .stat b { font-size: 20px; }
-    .node { flex: 1 1 100%; }
+    .node { flex: 1 1 100%; padding: 12px; }
+    .row { gap: 6px; }
     .row input[type="text"], .row input[type="password"], .row select { flex: 1 1 100%; }
-    .row button { flex: 1 1 100%; }
+    .row button { flex: 1 1 auto; }
+    .row button.primary { flex: 1 1 100%; }
     table { font-size: 12px; min-width: 520px; }
-    .traffic-big b { font-size: 24px; }
+    .traffic-big { padding: 14px 4px; }
+    .traffic-big b { font-size: 26px; }
+    details.pw-details summary { padding: 12px 14px; }
+    details.pw-details .pw-body { padding: 0 14px 14px; }
   }
   footer { text-align: center; color: var(--muted); font-size: 12px; padding: 8px 0 20px; }
 </style>
@@ -124,7 +147,7 @@
 <header>
   <div class="head-row">
     <div>
-      <h1>小米8 监控面板</h1>
+      <h1 class="head-title"><span class="dot"></span>小米8 监控面板</h1>
       <p id="updated">未刷新</p>
       <p id="serverTime" class="muted"></p>
     </div>
@@ -140,8 +163,10 @@
 </header>
 
 <main>
-  <section id="pwSection">
-    <h2>面板密码</h2>
+  <section id="pwSection" style="padding:0">
+    <details class="pw-details">
+      <summary>面板密码 <span class="chev">改密码 ›</span></summary>
+      <div class="pw-body">
     <p class="muted">改完立即生效，不用重启面板；新密码会存进小米8上的密码文件，重启后还在。下次打开面板要用新密码登录。</p>
     <div class="row">
       <input type="password" id="pwNew" autocomplete="new-password" placeholder="新密码">
@@ -149,6 +174,8 @@
       <button class="primary" id="pwBtn">改密码</button>
     </div>
     <div id="pwMsg"></div>
+      </div>
+    </details>
   </section>
 
   <section id="proxySection">
@@ -318,7 +345,7 @@
       nl.innerHTML = "";
       (d.nodes || []).forEach(function (n) {
         var div = document.createElement("div");
-        div.className = "node";
+        div.className = "node" + (String(n.tag || "").indexOf("东京") >= 0 ? " tokyo-node" : " aws-node");
         var b = document.createElement("b"); b.textContent = n.tag;
         var s1 = document.createElement("div"); s1.textContent = n.proto || "";
         var s2 = document.createElement("div"); s2.textContent = n.host || "";
