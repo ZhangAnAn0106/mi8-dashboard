@@ -173,7 +173,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.12.1"
+VERSION = "1.13.0"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -2320,31 +2320,32 @@ LOGIN_HTML = """<!DOCTYPE html>
 <script>try{var t=localStorage.getItem("mi8-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
 <style>
   * { box-sizing: border-box; }
+  :root { --accent: #a78bfa; --accent-deep: #7c3aed; --accent-rgb: 167, 139, 250; }
+  html[data-theme="light"] { --accent: #7c3aed; --accent-deep: #6d28d9; --accent-rgb: 124, 58, 237; }
   @keyframes fadeUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
-  @keyframes barGlow { 0%, 100% { box-shadow: 0 0 0 rgba(167, 139, 250, 0); } 50% { box-shadow: 0 0 12px rgba(167, 139, 250, .55); } }
+  @keyframes barGlow { 0%, 100% { box-shadow: 0 0 0 rgba(var(--accent-rgb), 0); } 50% { box-shadow: 0 0 12px rgba(var(--accent-rgb), .55); } }
   @keyframes errShake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
   @keyframes bgDrift { 0%, 100% { background-position: 0% 0%; } 50% { background-position: 100% 100%; } }
-  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #0c0e1d; background-image: radial-gradient(600px 400px at 20% 10%, rgba(167, 139, 250, .14), transparent 60%), radial-gradient(500px 350px at 85% 90%, rgba(96, 165, 250, .10), transparent 60%); background-size: 120% 120%; animation: bgDrift 18s ease-in-out infinite; color: #e8eaf6; font-size: 15px; line-height: 1.5; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #0c0e1d; background-image: radial-gradient(600px 400px at 20% 10%, rgba(var(--accent-rgb), .14), transparent 60%), radial-gradient(500px 350px at 85% 90%, rgba(96, 165, 250, .10), transparent 60%); background-size: 120% 120%; animation: bgDrift 18s ease-in-out infinite; color: #e8eaf6; font-size: 15px; line-height: 1.5; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
   .card { width: 100%; max-width: 380px; background: rgba(23, 27, 49, .78); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid #2d3454; border-radius: 20px; padding: 28px 24px 22px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); animation: fadeUp .45s ease-out both; }
-  .bar { width: 48px; height: 4px; border-radius: 2px; background: linear-gradient(90deg, #8b5cf6, #60a5fa); margin-bottom: 16px; animation: barGlow 2.4s ease-in-out infinite; }
+  .bar { width: 48px; height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--accent), var(--accent-deep)); margin-bottom: 16px; animation: barGlow 2.4s ease-in-out infinite; }
   h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; letter-spacing: .5px; }
   p.sub { margin: 0 0 20px; font-size: 13px; color: #94a3b8; }
   input[type="password"] { width: 100%; border: 1px solid #2d3454; border-radius: 10px; padding: 11px 12px; font-size: 15px; background: #1f2542; color: #e8eaf6; margin-bottom: 12px; transition: border-color .2s ease, box-shadow .2s ease; }
-  input[type="password"]:focus { border-color: #a78bfa; outline: none; box-shadow: 0 0 0 2px rgba(167, 139, 250, .3); }
-  button { width: 100%; border: 1px solid transparent; background: linear-gradient(135deg, #8b5cf6, #7c3aed); color: #fff; font-weight: 600; border-radius: 10px; padding: 11px 12px; font-size: 15px; cursor: pointer; transition: background .2s ease, border-color .2s ease, transform .12s ease, box-shadow .2s ease; }
-  button:hover { background: linear-gradient(135deg, #9d7bff, #8b5cf6); border-color: transparent; transform: translateY(-1px); box-shadow: 0 4px 14px rgba(139, 92, 246, .35); }
+  input[type="password"]:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px rgba(var(--accent-rgb), .3); }
+  button { width: 100%; border: 1px solid transparent; background: linear-gradient(135deg, var(--accent), var(--accent-deep)); color: #fff; font-weight: 600; border-radius: 10px; padding: 11px 12px; font-size: 15px; cursor: pointer; transition: background .2s ease, border-color .2s ease, transform .12s ease, box-shadow .2s ease; }
+  button:hover { filter: brightness(1.12); border-color: transparent; transform: translateY(-1px); box-shadow: 0 4px 14px rgba(var(--accent-rgb), .35); }
   button:active { transform: scale(.98); }
   button:disabled { opacity: .5; cursor: default; transform: none; box-shadow: none; }
   .err { color: #f87171; background: rgba(248, 113, 113, .15); border-radius: 8px; padding: 8px 10px; font-size: 13px; margin-top: 12px; display: none; animation: errShake .3s ease; }
   .foot { margin-top: 18px; font-size: 12px; color: #64748b; text-align: center; }
-  .linklike { width: auto; background: none; border: none; color: #a78bfa; font-size: 12px; padding: 0; text-decoration: underline; cursor: pointer; }
+  .linklike { width: auto; background: none; border: none; color: var(--accent); font-size: 12px; padding: 0; text-decoration: underline; cursor: pointer; }
   .linklike:hover { background: none; border-color: transparent; transform: none; box-shadow: none; }
-  html[data-theme="light"] body { background: #eef0fb; background-image: radial-gradient(600px 400px at 20% 10%, rgba(167, 139, 250, .28), transparent 60%), radial-gradient(500px 350px at 85% 90%, rgba(96, 165, 250, .22), transparent 60%); color: #1e2238; }
+  html[data-theme="light"] body { background: #eef0fb; background-image: radial-gradient(600px 400px at 20% 10%, rgba(var(--accent-rgb), .28), transparent 60%), radial-gradient(500px 350px at 85% 90%, rgba(96, 165, 250, .22), transparent 60%); color: #1e2238; }
   html[data-theme="light"] .card { background: rgba(255, 255, 255, .8); border-color: rgba(30, 30, 60, .13); box-shadow: 0 10px 30px rgba(80, 70, 160, .16); }
   html[data-theme="light"] p.sub { color: #6b7194; }
   html[data-theme="light"] input[type="password"] { background: rgba(255, 255, 255, .7); border-color: rgba(30, 30, 60, .16); color: #1e2238; }
   html[data-theme="light"] .foot { color: #8a90ad; }
-  html[data-theme="light"] .linklike { color: #7c3aed; }
   @media (max-width: 420px) {
     .card { padding: 24px 18px 20px; }
     h1 { font-size: 20px; }
@@ -2372,10 +2373,38 @@ LOGIN_HTML = """<!DOCTYPE html>
     var tb = document.getElementById("themeBtn");
     if (tb) tb.textContent = (t === "light") ? "深色模式" : "浅色模式";
   }
+  function hexToRgb(hex) {
+    var h = String(hex || "").replace("#", "");
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    var n = parseInt(h, 16);
+    if (isNaN(n) || h.length !== 6) return null;
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function shadeHex(hex, amt) {
+    var rgb = hexToRgb(hex);
+    if (!rgb) return hex;
+    var out = rgb.map(function (c) {
+      var v = amt >= 0 ? c + (255 - c) * amt : c * (1 + amt);
+      return Math.round(Math.max(0, Math.min(255, v)));
+    });
+    return "#" + out.map(function (c) { return ("0" + c.toString(16)).slice(-2); }).join("");
+  }
+  function applyAccent(hex) {
+    var root = document.documentElement;
+    if (!hex) return;
+    var light = root.getAttribute("data-theme") === "light";
+    var acc = light ? shadeHex(hex, -0.25) : hex;
+    var deep = shadeHex(hex, light ? -0.38 : -0.18);
+    var rgb = hexToRgb(acc);
+    root.style.setProperty("--accent", acc);
+    root.style.setProperty("--accent-deep", deep);
+    if (rgb) root.style.setProperty("--accent-rgb", rgb.join(", "));
+  }
   (function initTheme() {
     var t = "dark";
     try { var s = localStorage.getItem(THEME_KEY); if (s === "light" || s === "dark") t = s; } catch (e) {}
     applyTheme(t);
+    try { var a = localStorage.getItem("mi8-accent"); if (a) applyAccent(a.toLowerCase()); } catch (e) {}
   })();
   document.getElementById("themeBtn").addEventListener("click", function () {
     var cur = document.documentElement.getAttribute("data-theme") || "dark";

@@ -13,6 +13,8 @@
     --text: #e8eaf6;
     --muted: #9aa3c0;
     --accent: #a78bfa;
+    --accent-deep: #7c3aed;
+    --accent-rgb: 167, 139, 250;
     --green: #34d399;
     --green-bg: rgba(52, 211, 153, .15);
     --blue: #60a5fa;
@@ -35,6 +37,8 @@
     --text: #1e2238;
     --muted: #6b7194;
     --accent: #7c3aed;
+    --accent-deep: #6d28d9;
+    --accent-rgb: 124, 58, 237;
     --green: #059669;
     --green-bg: rgba(5, 150, 105, .13);
     --blue: #2563eb;
@@ -56,21 +60,21 @@
   .brand .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px rgba(52, 211, 153, .2); flex: none; }
   .nav-links { display: flex; gap: 2px; margin-left: auto; }
   .nav-links a { color: var(--muted); text-decoration: none; font-size: 14px; padding: 6px 12px; border-radius: 999px; white-space: nowrap; }
-  .nav-links a:hover { background: rgba(167, 139, 250, .16); color: var(--text); }
+  .nav-links a:hover { background: rgba(var(--accent-rgb), .16); color: var(--text); }
   header h1 { margin: 0; font-size: 18px; }
   header p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
   .head-btns { display: flex; gap: 8px; align-items: center; }
   button { border: 1px solid var(--border); background: var(--card2); color: var(--text); border-radius: 10px; padding: 7px 12px; font-size: 14px; cursor: pointer; transition: background .15s ease, border-color .15s ease, transform .1s ease; }
   button:hover { border-color: var(--accent); }
-  button.primary { background: linear-gradient(135deg, #8b5cf6, #7c3aed); border-color: transparent; color: #fff; }
+  button.primary { background: linear-gradient(135deg, var(--accent), var(--accent-deep)); border-color: transparent; color: #fff; }
   button:disabled { opacity: .5; cursor: default; }
   .toggle { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 4px; }
   .toggle input { accent-color: var(--accent); }
-  #versionLabel { border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; font-size: 12px; color: var(--accent); background: rgba(167, 139, 250, .12); }
+  #versionLabel { border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; font-size: 12px; color: var(--accent); background: rgba(var(--accent-rgb), .12); }
   main { padding: 12px; max-width: 960px; margin: 0 auto; }
   section { background: var(--card); backdrop-filter: blur(14px) saturate(1.25); -webkit-backdrop-filter: blur(14px) saturate(1.25); border: 1px solid var(--border); border-radius: 20px; padding: 18px; margin-bottom: 14px; box-shadow: var(--shadow); scroll-margin-top: 92px; }
   section h2 { margin: 0 0 12px; font-size: 16px; display: flex; align-items: center; gap: 8px; }
-  section h2::before { content: ""; width: 8px; height: 8px; border-radius: 3px; background: linear-gradient(135deg, #a78bfa, #60a5fa); flex: none; }
+  section h2::before { content: ""; width: 8px; height: 8px; border-radius: 3px; background: linear-gradient(135deg, var(--accent), var(--accent-deep)); flex: none; }
   .muted { color: var(--muted); font-size: 13px; }
   .status { display: inline-block; padding: 2px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }
   .status.on { background: var(--green-bg); color: var(--green); }
@@ -104,7 +108,7 @@
   .top-list li { margin: 3px 0; word-break: break-all; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   input[type="password"], input[type="text"] { flex: 1; min-width: 160px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; font-size: 14px; background: var(--card2); color: var(--text); }
-  input[type="password"]:focus, input[type="text"]:focus, select:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px rgba(167, 139, 250, .25); }
+  input[type="password"]:focus, input[type="text"]:focus, select:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px rgba(var(--accent-rgb), .25); }
   select { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; font-size: 14px; background: var(--card2); color: var(--text); }
   input::placeholder { color: var(--muted); }
   .err { color: var(--red); background: var(--red-bg); border-radius: 8px; padding: 8px 10px; font-size: 13px; margin: 8px 0; }
@@ -116,7 +120,7 @@
   .traffic-big b { display: block; font-size: 28px; font-weight: 700; color: var(--accent); }
   .traffic-big span { font-size: 12px; color: var(--muted); }
   .bar-wrap { height: 8px; border-radius: 999px; background: var(--track); overflow: hidden; margin: 8px 0; }
-  .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #8b5cf6, #60a5fa); width: 0%; transition: width .3s; }
+  .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--accent-deep)); width: 0%; transition: width .3s; }
   .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--blue-bg); color: var(--blue); white-space: nowrap; }
   .lat { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
   .lat.good { background: var(--green-bg); color: var(--green); }
@@ -195,13 +199,17 @@
   .overview { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
   .ov-card { margin-bottom: 0; display: flex; flex-direction: column; }
   .ov-label { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; margin-bottom: 10px; }
-  .ov-dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, #a78bfa, #60a5fa); flex: none; }
+  .ov-dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--accent-deep)); flex: none; }
   .ov-dot.blue { background: linear-gradient(135deg, #60a5fa, #34d399); }
   .ov-dot.green { background: linear-gradient(135deg, #34d399, #a3e635); }
   .ov-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .ov-speed { font-size: 15px; margin: 10px 0 4px; }
   .ov-speed b { color: var(--accent); font-size: 18px; }
   @media (max-width: 900px) { .overview { grid-template-columns: 1fr; } }
+  /* Accent swatches (theme color picker) */
+  .swatch { width: 30px; height: 30px; border-radius: 50%; border: 2px solid transparent; background: var(--sw); padding: 0; cursor: pointer; flex: none; }
+  .swatch.active { border-color: var(--text); box-shadow: 0 0 0 2px var(--sw); }
+  input[type="color"] { width: 38px; height: 32px; border: 1px solid var(--border); border-radius: 8px; background: var(--card2); padding: 2px; cursor: pointer; }
   footer { text-align: center; color: var(--muted); font-size: 12px; padding: 8px 0 20px; }
 </style>
 </head>
@@ -261,6 +269,25 @@
       <a href="#aghSection" class="muted">去连接 AGH ›</a>
     </section>
   </div>
+
+  <section id="themeSection" style="padding:0">
+    <details class="pw-details">
+      <summary>外观主题 <span class="chev">颜色 ›</span></summary>
+      <div class="pw-body">
+        <p class="muted">点一个颜色，整个面板的强调色都会跟着变；也可以挑自定义颜色。存在浏览器里，换设备要重新选。</p>
+        <div class="row" id="accentRow">
+          <button class="swatch" data-accent="#a78bfa" title="紫色" style="--sw:#a78bfa"></button>
+          <button class="swatch" data-accent="#38bdf8" title="蓝色" style="--sw:#38bdf8"></button>
+          <button class="swatch" data-accent="#2dd4bf" title="青色" style="--sw:#2dd4bf"></button>
+          <button class="swatch" data-accent="#34d399" title="绿色" style="--sw:#34d399"></button>
+          <button class="swatch" data-accent="#f472b6" title="粉色" style="--sw:#f472b6"></button>
+          <button class="swatch" data-accent="#fb923c" title="橙色" style="--sw:#fb923c"></button>
+          <input type="color" id="accentCustom" value="#a78bfa" title="自定义颜色">
+          <button id="accentReset">恢复默认</button>
+        </div>
+      </div>
+    </details>
+  </section>
 
   <section id="pwSection" style="padding:0">
     <details class="pw-details">
@@ -438,12 +465,74 @@
       if (saved === "light" || saved === "dark") t = saved;
     } catch (e) {}
     applyTheme(t);
+    applyAccent(loadAccent());
   }
   function toggleTheme() {
     var cur = document.documentElement.getAttribute("data-theme") || "dark";
     var next = (cur === "light") ? "dark" : "light";
     try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
     applyTheme(next);
+    applyAccent(loadAccent());
+  }
+
+  // Accent color: presets + custom picker, stored in localStorage.
+  // The accent is darkened in light mode so it stays readable.
+  var ACCENT_KEY = "mi8-accent";
+  function hexToRgb(hex) {
+    var h = String(hex || "").replace("#", "");
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    var n = parseInt(h, 16);
+    if (isNaN(n) || h.length !== 6) return null;
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function shadeHex(hex, amt) {
+    // amt > 0 lightens toward white, amt < 0 darkens toward black.
+    var rgb = hexToRgb(hex);
+    if (!rgb) return hex;
+    var out = rgb.map(function (c) {
+      var v = amt >= 0 ? c + (255 - c) * amt : c * (1 + amt);
+      return Math.round(Math.max(0, Math.min(255, v)));
+    });
+    return "#" + out.map(function (c) { return ("0" + c.toString(16)).slice(-2); }).join("");
+  }
+  function loadAccent() {
+    try {
+      var s = localStorage.getItem(ACCENT_KEY);
+      if (s && hexToRgb(s)) return s.toLowerCase();
+    } catch (e) {}
+    return null;
+  }
+  function markActiveSwatch(hex) {
+    document.querySelectorAll("#accentRow .swatch").forEach(function (b) {
+      b.classList.toggle("active", !!hex && String(b.getAttribute("data-accent")).toLowerCase() === hex);
+    });
+    var custom = document.getElementById("accentCustom");
+    if (custom && hex) custom.value = hex;
+  }
+  function applyAccent(hex) {
+    var root = document.documentElement;
+    if (!hex) {
+      root.style.removeProperty("--accent");
+      root.style.removeProperty("--accent-deep");
+      root.style.removeProperty("--accent-rgb");
+      markActiveSwatch(null);
+      return;
+    }
+    var light = root.getAttribute("data-theme") === "light";
+    var acc = light ? shadeHex(hex, -0.25) : hex;
+    var deep = shadeHex(hex, light ? -0.38 : -0.18);
+    var rgb = hexToRgb(acc);
+    root.style.setProperty("--accent", acc);
+    root.style.setProperty("--accent-deep", deep);
+    if (rgb) root.style.setProperty("--accent-rgb", rgb.join(", "));
+    markActiveSwatch(hex);
+  }
+  function saveAccent(hex) {
+    try {
+      if (hex) localStorage.setItem(ACCENT_KEY, hex);
+      else localStorage.removeItem(ACCENT_KEY);
+    } catch (e) {}
+    applyAccent(hex);
   }
 
   function fmtTime(s) {
@@ -2021,6 +2110,11 @@
 
   initTheme();
   document.getElementById("themeBtn").addEventListener("click", toggleTheme);
+  document.querySelectorAll("#accentRow .swatch").forEach(function (b) {
+    b.addEventListener("click", function () { saveAccent(String(b.getAttribute("data-accent")).toLowerCase()); });
+  });
+  document.getElementById("accentCustom").addEventListener("input", function () { saveAccent(this.value.toLowerCase()); });
+  document.getElementById("accentReset").addEventListener("click", function () { saveAccent(null); });
   loadVersion();
   refreshAll();
   loadRouting();
