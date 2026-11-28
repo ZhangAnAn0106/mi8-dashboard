@@ -159,9 +159,6 @@ soundcloud.com,proxy
 deezer.com,proxy
 
 # ===== 游戏平台（商店/社区/登录）→ 走代理 =====
-steampowered.com,proxy
-steamcommunity.com,proxy
-steamstatic.com,proxy
 epicgames.com,proxy
 epicgames.dev,proxy
 unrealengine.com,proxy
@@ -183,6 +180,10 @@ steamusercontent.com,direct
 epicgames-download.com,direct
 akamaihd.net,direct
 akamaized.net,direct
+# Steam 全站直连（商店/社区/下载都走直连，日本节点 IP 常被 Steam 限流）
+steampowered.com,direct
+steamcommunity.com,direct
+steamstatic.com,direct
 
 # ===== 国内服务 → 直连（写死，不靠 geo 名单）=====
 weixin.qq.com,direct
