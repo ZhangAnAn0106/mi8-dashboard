@@ -1,10 +1,11 @@
-# 小米8网关分流规则（AI + 游戏）
+# 智能分流规则 v2（小米8网关用）
 # 格式：域名,动作[,节点]  动作：direct=直连 proxy=走代理 block=拦截 node=指定节点
 # 导入：面板 → 分流规则 → 粘贴规则文件链接 → 拉取并导入
-# 说明：网关已有 geosite:cn/geoip:cn→直连、BT→拦截、游戏域名→直连、其余→均衡器；下面是补充规则。
-# 注意：域名按 domain: 匹配，含全部子域名（如 openai.com 含 api.openai.com）。
+# https://raw.githubusercontent.com/ZhangAnAn0106/mi8-dashboard/main/routing-rules-ai-games.txt
+# 说明：域名按 domain: 匹配，含全部子域名。国内服务写死直连，不再只靠 geo 名单。
+# 注意：原神三条按国服直连，国际服要改走代理
 
-# ===== AI 服务 → 走代理（日本节点）=====
+# ===== AI 服务 → 走代理 =====
 openai.com,proxy
 chatgpt.com,proxy
 chat.com,proxy
@@ -36,6 +37,127 @@ meta.ai,proxy
 deepmind.google,proxy
 deepmind.com,proxy
 
+# ===== 视频流媒体 → 走代理 =====
+youtube.com,proxy
+youtu.be,proxy
+googlevideo.com,proxy
+ytimg.com,proxy
+netflix.com,proxy
+nflxvideo.net,proxy
+nflximg.net,proxy
+twitch.tv,proxy
+ttvnw.net,proxy
+disneyplus.com,proxy
+disney-plus.net,proxy
+hulu.com,proxy
+huluim.com,proxy
+hbomax.com,proxy
+max.com,proxy
+primevideo.com,proxy
+amazonvideo.com,proxy
+peacocktv.com,proxy
+paramountplus.com,proxy
+vimeo.com,proxy
+dailymotion.com,proxy
+
+# ===== 社交 → 走代理 =====
+x.com,proxy
+twitter.com,proxy
+twimg.com,proxy
+instagram.com,proxy
+cdninstagram.com,proxy
+facebook.com,proxy
+fbcdn.net,proxy
+fb.com,proxy
+telegram.org,proxy
+telegram.me,proxy
+t.me,proxy
+whatsapp.com,proxy
+whatsapp.net,proxy
+discord.com,proxy
+discordapp.com,proxy
+discord.gg,proxy
+reddit.com,proxy
+redd.it,proxy
+tiktok.com,proxy
+tiktokcdn.com,proxy
+pinterest.com,proxy
+pinimg.com,proxy
+snapchat.com,proxy
+linkedin.com,proxy
+licdn.com,proxy
+tumblr.com,proxy
+
+# ===== Google → 走代理 =====
+google.com,proxy
+googleapis.com,proxy
+gstatic.com,proxy
+gmail.com,proxy
+googlemail.com,proxy
+drive.google.com,proxy
+docs.google.com,proxy
+maps.google.com,proxy
+play.google.com,proxy
+googleplay.com,proxy
+android.com,proxy
+androidapis.com,proxy
+googleusercontent.com,proxy
+ggpht.com,proxy
+
+# ===== 微软 → 走代理 =====
+microsoft.com,proxy
+live.com,proxy
+outlook.com,proxy
+office.com,proxy
+office365.com,proxy
+onedrive.com,proxy
+sharepoint.com,proxy
+windowsupdate.com,proxy
+msn.com,proxy
+bing.com,proxy
+skype.com,proxy
+
+# ===== 开发与工具 → 走代理 =====
+github.com,proxy
+githubusercontent.com,proxy
+github.io,proxy
+gitlab.com,proxy
+stackoverflow.com,proxy
+stackexchange.com,proxy
+npmjs.com,proxy
+npmjs.org,proxy
+pypi.org,proxy
+docker.com,proxy
+docker.io,proxy
+cloudflare.com,proxy
+jsdelivr.net,proxy
+unpkg.com,proxy
+notion.so,proxy
+notion.site,proxy
+figma.com,proxy
+slack.com,proxy
+zoom.us,proxy
+dropbox.com,proxy
+
+# ===== 新闻 → 走代理 =====
+bbc.com,proxy
+bbci.co.uk,proxy
+cnn.com,proxy
+nytimes.com,proxy
+theguardian.com,proxy
+reuters.com,proxy
+bloomberg.com,proxy
+wsj.com,proxy
+washingtonpost.com,proxy
+ft.com,proxy
+
+# ===== 国外音乐 → 走代理 =====
+spotify.com,proxy
+scdn.co,proxy
+tidal.com,proxy
+soundcloud.com,proxy
+deezer.com,proxy
+
 # ===== 游戏平台（商店/社区/登录）→ 走代理 =====
 steampowered.com,proxy
 steamcommunity.com,proxy
@@ -45,12 +167,89 @@ epicgames.dev,proxy
 unrealengine.com,proxy
 battle.net,proxy
 blizzard.com,proxy
+origin.com,proxy
+ea.com,proxy
+ubisoft.com,proxy
+rockstargames.com,proxy
+riotgames.com,proxy
+leagueoflegends.com,proxy
+playvalorant.com,proxy
+minecraft.net,proxy
+roblox.com,proxy
 
-# ===== 游戏下载 CDN → 直连（国内 CDN 快，走代理反而慢）=====
+# ===== 游戏下载 CDN → 直连（国内 CDN 快）=====
 steamcontent.com,direct
 steamusercontent.com,direct
+epicgames-download.com,direct
 
-# ===== 国内游戏 → 直连（低延迟；和平精英、原神国服等）=====
+# ===== 国内服务 → 直连（写死，不靠 geo 名单）=====
+weixin.qq.com,direct
+wx.qq.com,direct
+qq.com,direct
+wechat.com,direct
+alipay.com,direct
+alipayobjects.com,direct
+taobao.com,direct
+tbcdn.cn,direct
+tmall.com,direct
+jd.com,direct
+jdcdn.com,direct
+pinduoduo.com,direct
+baidu.com,direct
+bdstatic.com,direct
+bilibili.com,direct
+bilivideo.com,direct
+hdslb.com,direct
+douyin.com,direct
+douyincdn.com,direct
+snssdk.com,direct
+byteimg.com,direct
+kuaishou.com,direct
+kwai.com,direct
+weibo.com,direct
+weibo.cn,direct
+zhihu.com,direct
+zhimg.com,direct
+iqiyi.com,direct
+qiyi.com,direct
+v.qq.com,direct
+video.qq.com,direct
+youku.com,direct
+ykimg.com,direct
+mgtv.com,direct
+sohu.com,direct
+sina.com.cn,direct
+sinaimg.cn,direct
+163.com,direct
+126.com,direct
+netease.com,direct
+music.126.net,direct
+kugou.com,direct
+kgcdn.com,direct
+qishui.com,direct
+ximalaya.com,direct
+douban.com,direct
+xiaohongshu.com,direct
+xhscdn.com,direct
+meituan.com,direct
+ele.me,direct
+didi.com,direct
+12306.cn,direct
+ctrip.com,direct
+qunar.com,direct
+aliyun.com,direct
+aliyuncs.com,direct
+tencent.com,direct
+tencentcloud.com,direct
+huawei.com,direct
+hicloud.com,direct
+xiaomi.com,direct
+mi.com,direct
+oppo.com,direct
+vivo.com,direct
+oneplus.com,direct
+
+# ===== 国内游戏 → 直连（国服，低延迟）=====
 gcloudcs.com,direct
 gcloudsdk.com,direct
 mbgame.anticheatexpert.com,direct
@@ -58,3 +257,6 @@ mihoyo.com,direct
 hoyoverse.com,direct
 yuanshen.com,direct
 uu.163.com,direct
+game.qq.com,direct
+valm.qq.com,direct
+valorant.com,direct
