@@ -64,8 +64,8 @@ if [ -n "$(pgrep -f cloudflared 2>/dev/null)" ]; then
 else
   fail "cloudflared NOT running"
 fi
-if [ -n "$(pgrep -f "mi8-mem-watch" 2>/dev/null)" ]; then
-  ok "mi8-mem-watch running"
+if [ -n "$(pgrep -f "mi8-memory-reserve" 2>/dev/null)" ]; then
+  ok "mi8-mem-watch running (mi8-memory-reserve watch)"
 else
   warn "mi8-mem-watch not running (memory protection may lapse)"
 fi
@@ -139,7 +139,9 @@ echo ""
 # ---------- AdGuard Home ----------
 echo "--- AdGuard Home ---"
 if python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); q=b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05baidu\x03com\x00\x00\x01\x00\x01'; s.sendto(q, ('127.0.0.1', 53)); d,_=s.recvfrom(512); raise SystemExit(0 if len(d)>12 else 1)" 2>/dev/null; then
-  ok "AGH answers DNS query for baidu.com"
+  ok "AGH answers DNS query for baidu.com (127.0.0.1)"
+elif python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); q=b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05baidu\x03com\x00\x00\x01\x00\x01'; s.sendto(q, ('192.168.5.200', 53)); d,_=s.recvfrom(512); raise SystemExit(0 if len(d)>12 else 1)" 2>/dev/null; then
+  ok "AGH answers DNS query for baidu.com (192.168.5.200; localhost bind absent)"
 else
   fail "AGH did not answer DNS query for baidu.com"
 fi
