@@ -116,7 +116,10 @@ no HTTPS, so the password travels in plaintext.
                      "block"|"node", "node_tag": "..."} -> add a
                      domain rule (domain:<d> matches the domain and
                      its subdomains). POST /api/routing/remove
-                     {"id": "..."} -> remove one. Panel rules carry
+                     {"id": "..."} -> remove one. POST /api/routing/edit
+                     {"id": "...", "domain": "...", "action": "...",
+                     "node_tag": "..."} -> edit one rule by id (keeps
+                     its id and category). Panel rules carry
                      "panel_rule": true (ignored by Xray), sit after
                      the built-in rules and before the catch-all, and
                      are persisted in panel-routing.json.
@@ -156,7 +159,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.8.8"
+VERSION = "1.8.9"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -1716,6 +1719,45 @@ def routing_remove(rule_id):
     return payload
 
 
+def routing_edit(rule_id, domain, action, node_tag):
+    """Edit one panel routing rule by id. The rule keeps its id and
+    category; only the domain, action and node_tag change. The new
+    domain must not collide with another rule."""
+    if not isinstance(rule_id, str) or not rule_id:
+        return {"ok": False, "error": "not_found"}
+    cfg = _load_gw_config()
+    if cfg is None:
+        return {"ok": False, "error": "config_unreadable"}
+    rules = _load_panel_rules(cfg)
+    idx = None
+    for i, r in enumerate(rules):
+        if r.get("id") == rule_id:
+            idx = i
+            break
+    if idx is None:
+        return {"ok": False, "error": "not_found"}
+    new_rule = _validate_parsed_rule(domain, action, node_tag,
+                                     _vless_tags(cfg),
+                                     rules[idx].get("category"))
+    if new_rule is None:
+        return {"ok": False, "error": "bad_request"}
+    for i, r in enumerate(rules):
+        if i != idx and str(r.get("domain", "")).lower() == new_rule["domain"]:
+            return {"ok": False, "error": "duplicate"}
+    new_rule["id"] = rule_id
+    rules[idx] = new_rule
+    _rebuild_panel_rules_in_config(cfg, rules)
+    ok, detail = _write_gw_config_validated(cfg)
+    if not ok:
+        return {"ok": False, "error": "config_invalid", "detail": detail}
+    _save_panel_rules(rules)
+    restarted = _restart_gateway()
+    payload = {"ok": True, "rule": new_rule, "restarted": restarted}
+    if not restarted:
+        payload["restart_cmd"] = GW_RESTART_CMD
+    return payload
+
+
 # --- Routing rules from the cloud -----------------------------------------
 # Bulk-import panel routing rules from a rules file hosted somewhere
 # (e.g. a GitHub raw URL). The file may be JSON — a list of rule
@@ -2462,6 +2504,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/routing/remove":
             data = self._read_json_body()
             self._send_json(routing_remove(data.get("id", "")))
+            return
+        if self.path == "/api/routing/edit":
+            data = self._read_json_body()
+            self._send_json(routing_edit(data.get("id", ""),
+                                         data.get("domain", ""),
+                                         data.get("action", ""),
+                                         data.get("node_tag", "")))
             return
         if self.path == "/api/routing/fetch":
             data = self._read_json_body()

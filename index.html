@@ -1230,6 +1230,92 @@
     if (a === "node") return "指定节点";
     return a || "-";
   }
+  // Edit a routing rule inline (v1.8.9): replace the row with an
+  // editor for domain + action (+ node when 指定节点), save posts to
+  // /api/routing/edit, cancel re-renders the list.
+  function startEditRoutingRule(rule, rowDiv) {
+    rowDiv.innerHTML = "";
+    var wrap = document.createElement("div");
+    wrap.className = "grow";
+    var dom = document.createElement("input");
+    dom.type = "text";
+    dom.value = rule.domain || "";
+    dom.style.width = "100%";
+    dom.style.marginBottom = "6px";
+    wrap.appendChild(dom);
+    var act = document.createElement("select");
+    [["direct", "直连"], ["proxy", "走代理"], ["block", "拦截"], ["node", "指定节点"]].forEach(function (p) {
+      var o = document.createElement("option");
+      o.value = p[0]; o.textContent = p[1];
+      if (rule.action === p[0]) o.selected = true;
+      act.appendChild(o);
+    });
+    wrap.appendChild(act);
+    var nodeSel = document.createElement("select");
+    nodeSel.style.display = (rule.action === "node") ? "" : "none";
+    nodeSel.style.marginLeft = "6px";
+    var src = document.getElementById("routeNode");
+    for (var i = 0; i < src.options.length; i++) {
+      var o2 = document.createElement("option");
+      o2.value = src.options[i].value;
+      o2.textContent = src.options[i].textContent;
+      if (rule.node_tag === src.options[i].value) o2.selected = true;
+      nodeSel.appendChild(o2);
+    }
+    wrap.appendChild(nodeSel);
+    act.addEventListener("change", function () {
+      nodeSel.style.display = (act.value === "node") ? "" : "none";
+    });
+    rowDiv.appendChild(wrap);
+    var save = document.createElement("button");
+    save.className = "small primary";
+    save.textContent = "保存";
+    save.addEventListener("click", function () {
+      saveEditRoutingRule(rule.id, dom.value.trim(), act.value, nodeSel.value, save);
+    });
+    rowDiv.appendChild(save);
+    var cancel = document.createElement("button");
+    cancel.className = "small";
+    cancel.textContent = "取消";
+    cancel.addEventListener("click", function () { loadRouting(); });
+    rowDiv.appendChild(cancel);
+    dom.focus();
+  }
+
+  function saveEditRoutingRule(id, domain, action, nodeTag, btn) {
+    if (!domain) { showRouteMsg("域名不能为空。", true); return; }
+    if (action === "node" && !nodeTag) { showRouteMsg("指定节点需要先选一个节点。", true); return; }
+    btn.disabled = true;
+    btn.textContent = "保存中…";
+    showRouteMsg("", false);
+    fetch("/api/routing/edit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: id, domain: domain, action: action, node_tag: nodeTag })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d.ok) {
+        var m = d.error === "duplicate" ? "这个域名已经有一条规则了。" :
+                d.error === "not_found" ? "这条规则找不到了，请刷新页面重试。" :
+                d.error === "config_invalid" ? "保存失败：网关配置校验不过。" + (d.detail ? "（" + escHtml(d.detail) + "）" : "") :
+                d.error === "bad_request" ? "域名或节点不对，请检查。" :
+                "保存失败，请重试。";
+        showRouteMsg(m, true);
+        loadRouting();
+        return;
+      }
+      if (d.restarted) {
+        showRouteMsg("已修改规则 " + escHtml(domain) + "，网关正在重启…", false);
+      } else {
+        showRouteMsg("已修改规则 " + escHtml(domain) + "，网关没能自动重启，请在小米8 Termux 里运行：<pre class=\"cmd\">" + escHtml(d.restart_cmd || "") + "</pre>", false);
+      }
+      loadRouting();
+      loadProxy();
+    }).catch(function () {
+      showRouteMsg("连不上本机面板接口，请刷新页面重试。", true);
+      loadRouting();
+    });
+  }
+
   function showRouteMsg(html, isErr) {
     var m = document.getElementById("routeMsg");
     m.innerHTML = html ? ('<div class="' + (isErr ? "err" : "ok") + '">' + html + "</div>") : "";
@@ -1304,6 +1390,11 @@
           s1.textContent = actionLabel(r.action) + (r.action === "node" && r.node_tag ? " · " + r.node_tag : "");
           grow.appendChild(s1);
           div.appendChild(grow);
+          var edit = document.createElement("button");
+          edit.className = "small";
+          edit.textContent = "编辑";
+          edit.addEventListener("click", function () { startEditRoutingRule(r, div); });
+          div.appendChild(edit);
           var del = document.createElement("button");
           del.className = "small danger";
           del.textContent = "删除";
