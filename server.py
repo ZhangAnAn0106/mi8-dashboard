@@ -150,7 +150,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.8.5"
+VERSION = "1.8.6"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -204,12 +204,70 @@ BUILTIN_TAGS = {"日本-AWS01", "日本-东京02"}
 
 TS_RE = re.compile(r"^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})")
 SRC_RE = re.compile(r"from (\d+\.\d+\.\d+\.\d+):\d+")
-DOMAIN_RE = re.compile(r"tcp:([A-Za-z0-9_.\-]+):\d+")
+LOG_DOMAIN_RE = re.compile(r"tcp:([A-Za-z0-9_.\-]+):\d+")
 IP_RE = re.compile(r"tcp:(\d+\.\d+\.\d+\.\d+):\d+")
 
 
-def parse_log_line(line):
-    """Parse one gw.log line into a connection entry, or None if not useful."""
+def _node_match_list(cfg):
+    """(match_string, tag) pairs for mapping a gw.log line to the VLESS
+    node that carried it. Match strings are the node's hostname, its
+    first two labels, and (when long enough) its first label — longest
+    first, so the most specific match wins. Falls back to the two
+    built-in nodes when the config cannot be read, so old behaviour
+    is preserved."""
+    pairs = []
+    if cfg is not None:
+        for ob in cfg.get("outbounds") or []:
+            if not isinstance(ob, dict) or ob.get("protocol") != "vless":
+                continue
+            tag = ob.get("tag") or ""
+            addr, _port = _outbound_addr_port(ob)
+            if not tag or not addr:
+                continue
+            host = str(addr).split(":")[0].lower()
+            labels = [x for x in host.split(".") if x]
+            cands = set()
+            if host:
+                cands.add(host)
+            if len(labels) >= 2:
+                cands.add(".".join(labels[:2]))
+            if labels and len(labels[0]) >= 6:
+                cands.add(labels[0])
+            for c in cands:
+                pairs.append((c, tag))
+    if not pairs:
+        pairs = [("pq.aws48", "日本-AWS01"), ("unamecf", "日本-东京02")]
+    pairs.sort(key=lambda p: -len(p[0]))
+    return pairs
+
+
+def _node_proto_label(ob):
+    """Human proto label for a VLESS outbound, e.g. VLESS + Reality."""
+    net = ""
+    sec = ""
+    try:
+        ss = ob.get("streamSettings") or {}
+        net = str(ss.get("network") or "")
+        sec = str(ss.get("security") or "")
+    except Exception:
+        pass
+    parts = ["VLESS"]
+    if net and net != "tcp":
+        parts.append(net.upper())
+    if sec == "reality":
+        parts.append("Reality")
+    elif sec == "tls":
+        parts.append("TLS")
+    elif sec and sec != "none":
+        parts.append(sec.upper())
+    return " + ".join(parts)
+
+
+def parse_log_line(line, node_matches=None):
+    """Parse one gw.log line into a connection entry, or None if not useful.
+    node_matches is the (match_string, tag) list from _node_match_list;
+    without it the two built-in nodes are matched by their old
+    hard-coded substrings."""
     m = TS_RE.search(line)
     ts = m.group(1) if m else ""
     src = ""
@@ -219,21 +277,28 @@ def parse_log_line(line):
 
     # Outbound tunneling lines: most informative (domain + exit node).
     if "tunneling request" in line:
-        dm = DOMAIN_RE.search(line)
+        dm = LOG_DOMAIN_RE.search(line)
         domain = dm.group(1) if dm else ""
-        if "pq.aws48" in line:
-            route = "日本-AWS01"
-        elif "unamecf" in line:
-            route = "日本-东京02"
-        else:
-            route = "日本"
+        route = "日本"
+        matched = False
+        if node_matches:
+            for ms, tag in node_matches:
+                if ms and ms in line:
+                    route = tag
+                    matched = True
+                    break
+        if not matched:
+            if "pq.aws48" in line:
+                route = "日本-AWS01"
+            elif "unamecf" in line:
+                route = "日本-东京02"
         if not domain:
             return None
         return {"time": ts, "src": src, "domain": domain, "route": route}
 
     # Dispatcher detour lines: domain + route.
     if "taking detour" in line:
-        dm = DOMAIN_RE.search(line)
+        dm = LOG_DOMAIN_RE.search(line)
         domain = dm.group(1) if dm else ""
         if not domain:
             return None
@@ -278,8 +343,26 @@ def probe_xray():
 
 
 def read_proxy():
-    """Return proxy status + recent connections parsed from gw.log."""
+    """Return proxy status + recent connections parsed from gw.log.
+    Nodes, route matching and counts are all dynamic: they come from
+    the gateway config's VLESS outbounds, so a node added from the
+    panel shows up here instead of being lumped under 日本."""
     running = probe_xray()
+    cfg = _load_gw_config()
+    node_matches = _node_match_list(cfg)
+    nodes = []
+    if cfg is not None:
+        for ob in cfg.get("outbounds") or []:
+            if not isinstance(ob, dict) or ob.get("protocol") != "vless":
+                continue
+            addr, port = _outbound_addr_port(ob)
+            if not addr:
+                continue
+            nodes.append({"tag": ob.get("tag", ""),
+                          "host": addr + (":" + str(port) if port else ""),
+                          "proto": _node_proto_label(ob)})
+    if not nodes:
+        nodes = NODES
 
     entries = []
     try:
@@ -293,7 +376,7 @@ def read_proxy():
     # Newest first; stop once we have enough entries.
     for line in reversed(lines[-2000:]):
         try:
-            e = parse_log_line(line)
+            e = parse_log_line(line, node_matches)
         except Exception:
             e = None
         if e is not None:
@@ -302,10 +385,11 @@ def read_proxy():
                 break
     entries.reverse()
 
-    counts = {"直连": 0, "日本-AWS01": 0, "日本-东京02": 0, "日本": 0, "拦截": 0}
+    # Dynamic counts: 直连 and 拦截 always present; every other route
+    # (node tags, or 日本 for unmatched proxy traffic) accumulates.
+    counts = {"直连": 0, "拦截": 0}
     for e in entries:
-        if e["route"] in counts:
-            counts[e["route"]] += 1
+        counts[e["route"]] = counts.get(e["route"], 0) + 1
     last_activity = ""
     for line in reversed(lines):
         m = TS_RE.search(line)
@@ -314,7 +398,7 @@ def read_proxy():
             break
     return {
         "xray_running": running,
-        "nodes": NODES,
+        "nodes": nodes,
         "entries": entries,
         "counts": counts,
         "log_lines": len(lines),

@@ -50,6 +50,8 @@
   .count { text-align: center; border: 1px solid var(--border); border-radius: 10px; padding: 10px 4px; background: var(--card2); min-width: 0; }
   .count b { display: block; font-size: 24px; font-weight: 700; overflow-wrap: break-word; }
   .count span { font-size: 12px; color: var(--muted); }
+  .count .count-note { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .count .badge { margin-top: 4px; }
   .table-wrap { max-height: 420px; overflow: auto; border-radius: 8px; -webkit-overflow-scrolling: touch; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: middle; }
@@ -346,7 +348,7 @@
   function routeClass(route) {
     if (route === "直连") return "route direct";
     if (route === "拦截") return "route blocked";
-    if (route === "日本-东京02") return "route tokyo";
+    if (route && route.indexOf("东京") >= 0) return "route tokyo";
     return "route aws";
   }
 
@@ -366,8 +368,15 @@
       // Current node in use (replaces the two static node cards):
       // a manual pin wins; otherwise the most recent proxied
       // connection's route. The other node is shown as standby.
+      // Entries are chronological (oldest first), so scan from the
+      // end to find the NEWEST proxied route. Any route that is a
+      // known node tag counts; 日本 (unmatched proxy) is a fallback.
       var nl = document.getElementById("nodeList");
       nl.innerHTML = "";
+      var nodes = d.nodes || [];
+      var counts = d.counts || {};
+      var nodeTags = {};
+      nodes.forEach(function (n) { if (n.tag) nodeTags[n.tag] = true; });
       var activeTag = null;
       var activeMode = "自动均衡";
       if (gwState && gwState.selection && gwState.selection.mode === "manual" && gwState.selection.tag) {
@@ -375,13 +384,14 @@
         activeMode = "手动锁定";
       } else {
         var ents = d.entries || [];
-        for (var ei = 0; ei < ents.length; ei++) {
+        var fallbackJapan = false;
+        for (var ei = ents.length - 1; ei >= 0; ei--) {
           var rt = ents[ei].route;
-          if (rt === "日本-AWS01" || rt === "日本-东京02") { activeTag = rt; break; }
+          if (nodeTags[rt]) { activeTag = rt; break; }
+          if (rt === "日本") fallbackJapan = true;
         }
+        if (!activeTag && fallbackJapan) activeTag = "日本";
       }
-      var nodes = d.nodes || [];
-      var counts = d.counts || {};
       if (activeTag) {
         var active = null;
         nodes.forEach(function (n) { if (n.tag === activeTag) active = n; });
@@ -412,15 +422,36 @@
         nl.appendChild(auto);
       }
 
+      // Route counts, dynamic: 直连 first, then whichever proxy
+      // routes actually carried traffic (by count desc), then 拦截
+      // last. No fixed node names — a node added from the panel
+      // shows up here as soon as it carries traffic. The tile for
+      // the node in use gets a 当前使用 badge; 拦截 explains itself.
       var cl = document.getElementById("countList");
       cl.innerHTML = "";
       var c = d.counts || {};
-      [["直连", "直连"], ["日本-AWS01", "日本 AWS01"], ["日本-东京02", "日本 东京02"], ["拦截", "拦截"]].forEach(function (pair) {
+      var proxyRoutes = Object.keys(c).filter(function (k) { return k !== "直连" && k !== "拦截"; });
+      proxyRoutes.sort(function (a, b) { return (c[b] || 0) - (c[a] || 0); });
+      var order = ["直连"].concat(proxyRoutes, ["拦截"]);
+      order.forEach(function (key) {
         var div = document.createElement("div");
         div.className = "count";
-        var b = document.createElement("b"); b.textContent = c[pair[0]] || 0;
-        var s = document.createElement("span"); s.textContent = pair[1];
+        var b = document.createElement("b"); b.textContent = c[key] || 0;
+        var s = document.createElement("span");
+        s.textContent = (key === "日本") ? "日本·其他" : key;
         div.appendChild(b); div.appendChild(s);
+        if (key === "拦截") {
+          var note = document.createElement("span");
+          note.className = "count-note";
+          note.textContent = "BT 下载 / 手动拦截";
+          div.appendChild(note);
+        }
+        if (key === activeTag) {
+          var badge = document.createElement("span");
+          badge.className = "badge";
+          badge.textContent = "当前使用";
+          div.appendChild(badge);
+        }
         cl.appendChild(div);
       });
 
