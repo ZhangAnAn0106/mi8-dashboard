@@ -42,6 +42,8 @@
   .status { display: inline-block; padding: 2px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }
   .status.on { background: var(--green-bg); color: var(--green); }
   .status.off { background: var(--red-bg); color: var(--red); }
+  .speed-line { font-size: 15px; margin: 8px 0; }
+  .speed-line b { color: var(--accent); }
   .nodes { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
   .node { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 13px; background: var(--card2); }
   .node b { display: block; font-size: 14px; }
@@ -200,6 +202,7 @@
   <section id="proxySection">
     <h2>代理（网关 Xray）</h2>
     <div>状态：<span id="xrayStatus" class="status off">未知</span> <span id="proxyErr" class="muted"></span> <span id="lastActivity" class="muted"></span></div>
+    <div class="speed-line">实时网速 <b id="speedDown">--</b> ↓ · <b id="speedUp">--</b> ↑</div>
     <div class="nodes" id="nodeList"></div>
     <h3 style="font-size:14px;margin:12px 0 6px">剩余流量</h3>
     <div class="row">
@@ -602,6 +605,24 @@
         var sp = t.indexOf(" ");
         if (sp >= 0) t = t.slice(sp + 1);
         document.getElementById("serverTime").textContent = " · 小米8 " + t;
+      }
+    }).catch(function () {});
+  }
+
+  // Real-time speed: polls /api/speed every 2s (independent of the 30s
+  // auto-refresh) and shows wlan0 down/up. The first poll after a
+  // server restart returns 0 while it stores the baseline sample.
+  function fmtSpeed(bps) {
+    if (bps == null || isNaN(bps)) return "--";
+    if (bps >= 1024 * 1024) return (bps / 1024 / 1024).toFixed(1) + " MB/s";
+    if (bps >= 1024) return (bps / 1024).toFixed(0) + " KB/s";
+    return Math.round(bps) + " B/s";
+  }
+  function loadSpeed() {
+    return fetch("/api/speed").then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.ok) {
+        document.getElementById("speedDown").textContent = fmtSpeed(d.down);
+        document.getElementById("speedUp").textContent = fmtSpeed(d.up);
       }
     }).catch(function () {});
   }
@@ -1645,6 +1666,8 @@
   loadVersion();
   refreshAll();
   loadRouting();
+  loadSpeed();
+  setInterval(loadSpeed, 2000);
   startAuto();
 })();
 </script>

@@ -28,6 +28,12 @@ Endpoints:
                      "ts": <unix>, "tz": "<local timezone>"}: the Mi8
                      server clock, shown in the panel header so
                      server-derived times stay consistent.
+  GET /api/speed     -> {"ok": true, "down": <bytes/sec>,
+                     "up": <bytes/sec>}: real-time wlan0 throughput
+                     (all household traffic crosses wlan0, since the
+                     router gateway is the Mi8). Two consecutive reads
+                     are compared; the first call after a restart
+                     returns 0 and stores the baseline sample.
   GET /api/agh?u=<user>&p=<pass>
   POST /api/agh      -> JSON body {"u": ..., "p": ...}
                      Proxies to AGH /control/stats + /control/query_log with
@@ -150,7 +156,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.8.6"
+VERSION = "1.8.7"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -831,6 +837,50 @@ def _server_time():
         "ts": int(time.time()),
         "tz": tz,
     }
+
+
+# --- Real-time speed ------------------------------------------------------
+# Reads /proc/net/dev for wlan0 (the interface all household traffic
+# crosses, since the router gateway is the Mi8) and reports the current
+# receive/transmit rate. Two consecutive reads are compared; the last
+# sample is kept in memory, so the first call after a restart returns 0.
+_SPEED_LAST = {"t": 0.0, "rx": 0, "tx": 0}
+_SPEED_LOCK = threading.Lock()
+
+
+def _read_wlan0_bytes():
+    """Return (rx_bytes, tx_bytes) for wlan0 from /proc/net/dev, or None."""
+    try:
+        with open("/proc/net/dev", "r") as f:
+            for line in f:
+                if line.strip().startswith("wlan0:"):
+                    parts = line.split(":", 1)[1].split()
+                    return int(parts[0]), int(parts[8])
+    except Exception:
+        return None
+    return None
+
+
+def read_speed():
+    """Current wlan0 throughput in bytes/sec: {"ok": true, "down": B/s, "up": B/s}."""
+    now = time.time()
+    cur = _read_wlan0_bytes()
+    if cur is None:
+        return {"ok": False, "error": "no_wlan0"}
+    rx, tx = cur
+    with _SPEED_LOCK:
+        last = _SPEED_LAST
+        if last["t"] > 0 and now > last["t"]:
+            dt = now - last["t"]
+            down = max(0.0, (rx - last["rx"]) / dt) if rx >= last["rx"] else 0.0
+            up = max(0.0, (tx - last["tx"]) / dt) if tx >= last["tx"] else 0.0
+        else:
+            down = 0.0
+            up = 0.0
+        _SPEED_LAST["t"] = now
+        _SPEED_LAST["rx"] = rx
+        _SPEED_LAST["tx"] = tx
+    return {"ok": True, "down": down, "up": up}
 
 
 # --- Self-update ----------------------------------------------------------
@@ -2197,6 +2247,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/time":
             self._send_json(_server_time())
+            return
+        if self.path == "/api/speed":
+            self._send_json(read_speed())
             return
         if self.path == "/api/proxy":
             self._send_json(read_proxy())
