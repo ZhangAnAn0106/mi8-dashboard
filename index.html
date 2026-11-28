@@ -720,7 +720,15 @@
             div.appendChild(use);
           }
         }
-        if (custom.indexOf(ob.tag) >= 0) {
+        if (ob.protocol === "vless") {
+          // Any VLESS node can be deleted (v1.9.1), built-in or
+          // panel-added; the backend refuses the last one.
+          if (custom.indexOf(ob.tag) < 0) {
+            var builtin = document.createElement("span");
+            builtin.className = "muted";
+            builtin.textContent = "内置";
+            div.appendChild(builtin);
+          }
           var del = document.createElement("button");
           del.className = "small danger";
           del.textContent = "删除";
@@ -730,7 +738,7 @@
           var builtin = document.createElement("span");
           builtin.className = "muted";
           builtin.textContent = "内置";
-          builtin.title = "内置节点不能删除";
+          builtin.title = "内置出口不能删除";
           div.appendChild(builtin);
         }
         // Gateway latency (v1.8.8): show the last measured value for
@@ -888,7 +896,8 @@
       body: JSON.stringify({ tag: tag })
     }).then(function (r) { return r.json(); }).then(function (d) {
       if (!d.ok) {
-        showGwMsg(d.error === "protected" ? "内置节点不能删除。" : "删除失败，请重试。", true);
+        showGwMsg(d.error === "last_vless" ? "这是最后一个代理节点，不能删除（删了网关就没节点可用了）。先加一个别的节点再删它。" :
+                  d.error === "protected" ? "这个出口不能删除。" : "删除失败，请重试。", true);
         loadGateway();
         return;
       }

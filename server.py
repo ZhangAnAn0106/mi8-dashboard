@@ -74,8 +74,11 @@ Endpoints:
                      its tag to the balancer selector + observatory
                      subjectSelector, validate with xray -test, then
                      restart the gateway via su + restart-gw.sh.
-  POST /api/gateway/remove {"tag": "..."} -> remove a panel-added node.
-                     Built-in 日本-AWS01 / 日本-东京02 are protected.
+  POST /api/gateway/remove {"tag": "..."} -> remove a node. Any VLESS
+                     node can be removed, including the built-in
+                     日本-AWS01 / 日本-东京02, except the LAST VLESS node
+                     (protected so the gateway always keeps a proxy
+                     path); direct/blocked are never removable.
 
 Run on the Mi8 (Termux):
   python3 ~/mi8-dashboard/server.py
@@ -165,7 +168,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -213,8 +216,6 @@ GW_RESTART_CMD = os.environ.get(
 AGH_RESTART_CMD = os.environ.get(
     "MI8_AGH_RESTART",
     "su -c 'pkill -f AdGuardHome; pkill -f \"service.d/agh.sh\"; sleep 1; sh /data/adb/service.d/agh.sh'")
-BUILTIN_TAGS = {"日本-AWS01", "日本-东京02"}
-
 # --- gw.log parsing -------------------------------------------------------
 
 TS_RE = re.compile(r"^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})")
@@ -1482,16 +1483,20 @@ def gateway_add(node):
 
 
 def gateway_remove(tag):
-    """Remove a panel-added node from the gateway config and restart it.
-    Built-in nodes are protected."""
-    if tag in BUILTIN_TAGS:
-        return {"ok": False, "error": "protected"}
-    custom = _load_custom_tags()
-    if tag not in custom:
-        return {"ok": False, "error": "protected"}
+    """Remove a node from the gateway config and restart it.
+    Built-in nodes can be removed too (v1.9.1), but the LAST VLESS
+    node is protected so the gateway always keeps a proxy path, and
+    the direct/blocked built-in outbounds are never removable."""
+    if not isinstance(tag, str) or not tag:
+        return {"ok": False, "error": "not_found"}
     cfg = _load_gw_config()
     if cfg is None:
         return {"ok": False, "error": "config_unreadable"}
+    vless_tags = _vless_tags(cfg)
+    if tag not in vless_tags:
+        return {"ok": False, "error": "protected"}
+    if len(vless_tags) <= 1:
+        return {"ok": False, "error": "last_vless"}
     # Capture the selection BEFORE touching the selectors: if this tag
     # is the pinned one, removing it must fall back to auto balancing
     # over the remaining VLESS nodes.
