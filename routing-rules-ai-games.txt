@@ -1,4 +1,4 @@
-# 智能分流规则 v2（小米8网关用）
+# 智能分流规则 v3（小米8网关用）
 # 格式：域名,动作[,节点]  动作：direct=直连 proxy=走代理 block=拦截 node=指定节点
 # 导入：面板 → 分流规则 → 粘贴规则文件链接 → 拉取并导入
 # https://raw.githubusercontent.com/ZhangAnAn0106/mi8-dashboard/main/routing-rules-ai-games.txt
@@ -248,6 +248,11 @@ mi.com,direct
 oppo.com,direct
 vivo.com,direct
 oneplus.com,direct
+58.com,direct
+ganji.com,direct
+zhaopin.com,direct
+51job.com,direct
+liepin.com,direct
 
 # ===== 国内游戏 → 直连（国服，低延迟）=====
 gcloudcs.com,direct
@@ -260,3 +265,49 @@ uu.163.com,direct
 game.qq.com,direct
 valm.qq.com,direct
 valorant.com,direct
+
+# ===== 百科 → 走代理 =====
+wikipedia.org,proxy
+wikimedia.org,proxy
+mediawiki.org,proxy
+wikidata.org,proxy
+wikibooks.org,proxy
+wikinews.org,proxy
+wikiquote.org,proxy
+wikisource.org,proxy
+wikiversity.org,proxy
+wikivoyage.org,proxy
+wiktionary.org,proxy
+wikileaks.org,proxy
+archive.org,proxy
+openstreetmap.org,proxy
+
+# ===== 购物 → 走代理（国际站）=====
+amazon.com,proxy
+amazon.co.jp,proxy
+amazon.co.uk,proxy
+amazon.de,proxy
+amazon.fr,proxy
+amazon.es,proxy
+amazon.it,proxy
+amazon.ca,proxy
+amazon.com.au,proxy
+amazon.com.br,proxy
+amazon.com.mx,proxy
+amazon.com.tr,proxy
+amazon.in,proxy
+amazon.nl,proxy
+amazon.sg,proxy
+amazon.ae,proxy
+amazon.jp,proxy
+amazonaws.com,proxy
+amazon.jobs,proxy
+
+# ===== 购物 → 直连（中国站）=====
+amazon.cn,direct
+amazonaws.com.cn,direct
+amazonbusiness.cn,direct
+
+# ===== 支付 → 走代理 =====
+paypal.com,proxy
+paypalobjects.com,proxy
