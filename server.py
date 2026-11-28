@@ -128,7 +128,12 @@ no HTTPS, so the password travels in plaintext.
                      {"id": "..."} -> remove one. POST /api/routing/edit
                      {"id": "...", "domain": "...", "action": "...",
                      "node_tag": "..."} -> edit one rule by id (keeps
-                     its id and category). Panel rules carry
+                     its id and category). POST /api/routing/optimize
+                     -> one-click optimize of the existing rules:
+                     drop duplicates, drop rules shadowed by an
+                     explicit built-in domain rule, flip Steam/Akamai
+                     from proxy/node to direct, and re-point rules
+                     pinned to a deleted node at the balancer. Panel rules carry
                      "panel_rule": true (ignored by Xray), sit after
                      the built-in rules and before the catch-all, and
                      are persisted in panel-routing.json.
@@ -168,7 +173,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.9.1"
+VERSION = "1.10.0"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -1845,6 +1850,128 @@ def routing_edit(rule_id, domain, action, node_tag):
     return payload
 
 
+# Domains that must go direct: Steam is rate-limited / blocked when it
+# comes from a shared datacenter (Japan node) IP, and its downloads
+# also use Akamai CDN. If a panel rule sends one of these via the
+# proxy (or pins it to a node), the optimizer flips it to direct.
+DIRECT_ONLY_DOMAINS = {
+    "steampowered.com", "steamcommunity.com", "steamstatic.com",
+    "steamcontent.com", "steamusercontent.com",
+    "akamaihd.net", "akamaized.net",
+}
+
+
+def _builtin_domain_set(cfg):
+    """Domains covered by explicit built-in domain rules — the ones
+    that sit before panel rules in the config, so a panel rule for
+    the same domain never takes effect. Returns {domain:
+    subdomain_ok}: True for domain:/bare entries (they match
+    subdomains) and False for full: entries (exact match only).
+    regexp:/keyword: entries are skipped. geosite rules are skipped
+    (no domain list)."""
+    domains = {}
+    routing = cfg.get("routing") or {}
+    for r in routing.get("rules") or []:
+        if not isinstance(r, dict):
+            continue
+        if r.get("panel_rule"):
+            break
+        for d in r.get("domain") or []:
+            if not isinstance(d, str):
+                continue
+            d = d.strip().lower()
+            if d.startswith("domain:"):
+                domains[d[len("domain:"):]] = True
+            elif d.startswith("full:"):
+                domains[d[len("full:"):]] = False
+            elif d.startswith(("regexp:", "keyword:")):
+                continue
+            elif d:
+                # A bare domain: Xray treats it as a subdomain match.
+                domains[d] = True
+    return domains
+
+
+def routing_optimize():
+    """One-click optimize of the existing panel rules. Checks, in
+    order: (1) duplicate domains (keep the first); (2) rules shadowed
+    by an explicit built-in domain rule (they never take effect);
+    (3) Steam/Akamai domains sent via proxy/node (flip to direct);
+    (4) rules pinned to a node that no longer exists (flip to the
+    balancer). Rewrites the config + restarts the gateway only when
+    something changed."""
+    cfg = _load_gw_config()
+    if cfg is None:
+        return {"ok": False, "error": "config_unreadable"}
+    rules = _load_panel_rules(cfg)
+    vless_tags = set(_vless_tags(cfg))
+    builtin = _builtin_domain_set(cfg)
+
+    removed_duplicates = 0
+    removed_shadowed = 0
+    flipped_steam = 0
+    fixed_node = 0
+
+    # 1. Deduplicate (keep first).
+    seen = set()
+    kept = []
+    for r in rules:
+        d = str(r.get("domain", "")).lower()
+        if d in seen:
+            removed_duplicates += 1
+            continue
+        seen.add(d)
+        kept.append(r)
+    rules = kept
+
+    # 2. Drop rules shadowed by an explicit built-in domain rule.
+    def _is_shadowed(domain):
+        for b, sub_ok in builtin.items():
+            if domain == b:
+                return True
+            if sub_ok and domain.endswith("." + b):
+                return True
+        return False
+    kept = []
+    for r in rules:
+        if _is_shadowed(str(r.get("domain", "")).lower()):
+            removed_shadowed += 1
+            continue
+        kept.append(r)
+    rules = kept
+
+    # 3+4. Fix actions in place.
+    for r in rules:
+        d = str(r.get("domain", "")).lower()
+        if d in DIRECT_ONLY_DOMAINS and r.get("action") in ("proxy", "node"):
+            r["action"] = "direct"
+            r.pop("node_tag", None)
+            flipped_steam += 1
+        elif r.get("action") == "node" and r.get("node_tag") not in vless_tags:
+            r["action"] = "proxy"
+            r.pop("node_tag", None)
+            fixed_node += 1
+
+    total = removed_duplicates + removed_shadowed + flipped_steam + fixed_node
+    if total == 0:
+        return {"ok": True, "removed_duplicates": 0, "removed_shadowed": 0,
+                "flipped_steam": 0, "fixed_node": 0, "total": 0,
+                "note": "no_changes", "restarted": False}
+    _rebuild_panel_rules_in_config(cfg, rules)
+    ok, detail = _write_gw_config_validated(cfg)
+    if not ok:
+        return {"ok": False, "error": "config_invalid", "detail": detail}
+    _save_panel_rules(rules)
+    restarted = _restart_gateway()
+    payload = {"ok": True, "removed_duplicates": removed_duplicates,
+               "removed_shadowed": removed_shadowed,
+               "flipped_steam": flipped_steam, "fixed_node": fixed_node,
+               "total": total, "restarted": restarted}
+    if not restarted:
+        payload["restart_cmd"] = GW_RESTART_CMD
+    return payload
+
+
 # --- Routing rules from the cloud -----------------------------------------
 # Bulk-import panel routing rules from a rules file hosted somewhere
 # (e.g. a GitHub raw URL). The file may be JSON — a list of rule
@@ -2606,6 +2733,9 @@ class Handler(BaseHTTPRequestHandler):
                                          data.get("domain", ""),
                                          data.get("action", ""),
                                          data.get("node_tag", "")))
+            return
+        if self.path == "/api/routing/optimize":
+            self._send_json(routing_optimize())
             return
         if self.path == "/api/routing/fetch":
             data = self._read_json_body()

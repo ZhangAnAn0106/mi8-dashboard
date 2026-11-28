@@ -299,6 +299,7 @@
       <span class="muted" id="routeCatSummary"></span>
       <button class="small" id="routeExpandBtn">全部展开</button>
       <button class="small" id="routeCollapseBtn">全部收起</button>
+      <button class="small primary" id="routeOptimizeBtn">一键优化</button>
     </div>
     <div id="routeMsg"></div>
     <div id="routeList"><p class="muted">加载中…</p></div>
@@ -1642,6 +1643,52 @@
     });
   }
 
+  // One-click optimize (v1.10.0): dedupe, drop rules shadowed by a
+  // built-in domain rule, flip Steam/Akamai to direct, and re-point
+  // rules pinned to a deleted node at the balancer.
+  function optimizeRouting() {
+    var btn = document.getElementById("routeOptimizeBtn");
+    btn.disabled = true;
+    btn.textContent = "优化中…";
+    showRouteMsg("", false);
+    fetch("/api/routing/optimize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({})
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      btn.textContent = "一键优化";
+      if (!d.ok) {
+        var m = d.error === "config_invalid" ? "优化失败：网关配置校验不过。" + (d.detail ? "（" + escHtml(d.detail) + "）" : "") :
+                "优化失败，请重试。";
+        showRouteMsg(m, true);
+        return;
+      }
+      if (d.note === "no_changes" || !d.total) {
+        showRouteMsg("规则已经是最优的，没有需要改的。", false);
+        return;
+      }
+      var parts = [];
+      if (d.removed_duplicates) parts.push("去重 " + d.removed_duplicates + " 条");
+      if (d.removed_shadowed) parts.push("删无效规则 " + d.removed_shadowed + " 条");
+      if (d.flipped_steam) parts.push("Steam 改直连 " + d.flipped_steam + " 条");
+      if (d.fixed_node) parts.push("修已删节点的规则 " + d.fixed_node + " 条");
+      var msg = "已优化 " + d.total + " 条（" + parts.join("，") + "）";
+      if (d.restarted) {
+        msg += "，网关正在重启…";
+      } else {
+        msg += "，网关没能自动重启，请在小米8 Termux 里运行：<pre class=\"cmd\">" + escHtml(d.restart_cmd || "") + "</pre>";
+      }
+      showRouteMsg(msg, false);
+      loadRouting();
+      loadProxy();
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "一键优化";
+      showRouteMsg("连不上本机面板接口，请刷新页面重试。", true);
+    });
+  }
+
   function refreshAll() {
     var p1 = loadProxy();
     var p2 = aghFetch();
@@ -1764,6 +1811,7 @@
   document.getElementById("routeCollapseBtn").addEventListener("click", function () {
     document.querySelectorAll("details.route-cat").forEach(function (d) { d.open = false; });
   });
+  document.getElementById("routeOptimizeBtn").addEventListener("click", optimizeRouting);
 
   document.getElementById("updateBtn").addEventListener("click", function () {
     var btn = document.getElementById("updateBtn");
