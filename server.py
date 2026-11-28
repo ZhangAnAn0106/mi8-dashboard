@@ -173,7 +173,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -2317,6 +2317,7 @@ LOGIN_HTML = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登录 · 小米8 监控面板</title>
+<script>try{var t=localStorage.getItem("mi8-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
 <style>
   * { box-sizing: border-box; }
   @keyframes fadeUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
@@ -2324,7 +2325,7 @@ LOGIN_HTML = """<!DOCTYPE html>
   @keyframes errShake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
   @keyframes bgDrift { 0%, 100% { background-position: 0% 0%; } 50% { background-position: 100% 100%; } }
   body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #0c0e1d; background-image: radial-gradient(600px 400px at 20% 10%, rgba(167, 139, 250, .14), transparent 60%), radial-gradient(500px 350px at 85% 90%, rgba(96, 165, 250, .10), transparent 60%); background-size: 120% 120%; animation: bgDrift 18s ease-in-out infinite; color: #e8eaf6; font-size: 15px; line-height: 1.5; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
-  .card { width: 100%; max-width: 380px; background: #171b31; border: 1px solid #2d3454; border-radius: 20px; padding: 28px 24px 22px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); animation: fadeUp .45s ease-out both; }
+  .card { width: 100%; max-width: 380px; background: rgba(23, 27, 49, .78); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid #2d3454; border-radius: 20px; padding: 28px 24px 22px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); animation: fadeUp .45s ease-out both; }
   .bar { width: 48px; height: 4px; border-radius: 2px; background: linear-gradient(90deg, #8b5cf6, #60a5fa); margin-bottom: 16px; animation: barGlow 2.4s ease-in-out infinite; }
   h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; letter-spacing: .5px; }
   p.sub { margin: 0 0 20px; font-size: 13px; color: #94a3b8; }
@@ -2336,6 +2337,14 @@ LOGIN_HTML = """<!DOCTYPE html>
   button:disabled { opacity: .5; cursor: default; transform: none; box-shadow: none; }
   .err { color: #f87171; background: rgba(248, 113, 113, .15); border-radius: 8px; padding: 8px 10px; font-size: 13px; margin-top: 12px; display: none; animation: errShake .3s ease; }
   .foot { margin-top: 18px; font-size: 12px; color: #64748b; text-align: center; }
+  .linklike { width: auto; background: none; border: none; color: #a78bfa; font-size: 12px; padding: 0; text-decoration: underline; cursor: pointer; }
+  .linklike:hover { background: none; border-color: transparent; transform: none; box-shadow: none; }
+  html[data-theme="light"] body { background: #eef0fb; background-image: radial-gradient(600px 400px at 20% 10%, rgba(167, 139, 250, .28), transparent 60%), radial-gradient(500px 350px at 85% 90%, rgba(96, 165, 250, .22), transparent 60%); color: #1e2238; }
+  html[data-theme="light"] .card { background: rgba(255, 255, 255, .8); border-color: rgba(30, 30, 60, .13); box-shadow: 0 10px 30px rgba(80, 70, 160, .16); }
+  html[data-theme="light"] p.sub { color: #6b7194; }
+  html[data-theme="light"] input[type="password"] { background: rgba(255, 255, 255, .7); border-color: rgba(30, 30, 60, .16); color: #1e2238; }
+  html[data-theme="light"] .foot { color: #8a90ad; }
+  html[data-theme="light"] .linklike { color: #7c3aed; }
   @media (max-width: 420px) {
     .card { padding: 24px 18px 20px; }
     h1 { font-size: 20px; }
@@ -2353,10 +2362,27 @@ LOGIN_HTML = """<!DOCTYPE html>
   <input type="password" id="pw" autocomplete="current-password" placeholder="面板密码" autofocus>
   <button id="loginBtn">登录</button>
   <div class="err" id="err"></div>
-  <div class="foot">仅供家庭内网 / 授权访问使用</div>
+  <div class="foot">仅供家庭内网 / 授权访问使用 · <button class="linklike" id="themeBtn" type="button">浅色模式</button></div>
 </div>
 <script>
 (function () {
+  var THEME_KEY = "mi8-theme";
+  function applyTheme(t) {
+    document.documentElement.setAttribute("data-theme", t);
+    var tb = document.getElementById("themeBtn");
+    if (tb) tb.textContent = (t === "light") ? "深色模式" : "浅色模式";
+  }
+  (function initTheme() {
+    var t = "dark";
+    try { var s = localStorage.getItem(THEME_KEY); if (s === "light" || s === "dark") t = s; } catch (e) {}
+    applyTheme(t);
+  })();
+  document.getElementById("themeBtn").addEventListener("click", function () {
+    var cur = document.documentElement.getAttribute("data-theme") || "dark";
+    var next = (cur === "light") ? "dark" : "light";
+    try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+    applyTheme(next);
+  });
   var pw = document.getElementById("pw");
   var btn = document.getElementById("loginBtn");
   var err = document.getElementById("err");

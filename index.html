@@ -7,9 +7,9 @@
 <style>  * { box-sizing: border-box; }
   :root {
     --bg: #0c0e1d;
-    --card: #171b31;
-    --card2: #1f2542;
-    --border: #2d3454;
+    --card: rgba(23, 27, 49, .72);
+    --card2: rgba(31, 37, 66, .65);
+    --border: rgba(255, 255, 255, .12);
     --text: #e8eaf6;
     --muted: #9aa3c0;
     --accent: #a78bfa;
@@ -23,13 +23,42 @@
     --red-bg: rgba(248, 113, 113, .15);
     --yellow: #facc15;
     --yellow-bg: rgba(250, 204, 21, .15);
+    --shadow: 0 8px 28px rgba(0, 0, 0, .35);
+    --track: #0a0c18;
+    --page-bg: radial-gradient(700px 420px at 15% -5%, rgba(167, 139, 250, .16), transparent 60%), radial-gradient(600px 380px at 90% 0%, rgba(96, 165, 250, .12), transparent 60%), radial-gradient(520px 420px at 50% 110%, rgba(139, 92, 246, .10), transparent 60%);
   }
-  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); background-image: radial-gradient(700px 420px at 15% -5%, rgba(167, 139, 250, .12), transparent 60%), radial-gradient(600px 380px at 90% 0%, rgba(96, 165, 250, .09), transparent 60%); background-attachment: fixed; color: var(--text); font-size: 15px; line-height: 1.5; overflow-x: hidden; }
-  header { background: rgba(10, 12, 24, .92); backdrop-filter: blur(8px); color: #fff; padding: 14px 16px; position: sticky; top: 0; z-index: 10; border-bottom: 1px solid var(--border); }
-  header::before { content: ""; display: block; height: 3px; margin: -14px -16px 14px; background: linear-gradient(90deg, #8b5cf6, #60a5fa); }
+  html[data-theme="light"] {
+    --bg: #eef0fb;
+    --card: rgba(255, 255, 255, .78);
+    --card2: rgba(255, 255, 255, .6);
+    --border: rgba(30, 30, 60, .13);
+    --text: #1e2238;
+    --muted: #6b7194;
+    --accent: #7c3aed;
+    --green: #059669;
+    --green-bg: rgba(5, 150, 105, .13);
+    --blue: #2563eb;
+    --blue-bg: rgba(37, 99, 235, .12);
+    --purple: #9333ea;
+    --purple-bg: rgba(147, 51, 234, .12);
+    --red: #dc2626;
+    --red-bg: rgba(220, 38, 38, .12);
+    --yellow: #b45309;
+    --yellow-bg: rgba(180, 83, 9, .14);
+    --shadow: 0 8px 24px rgba(80, 70, 160, .16);
+    --track: #e3e6f5;
+    --page-bg: radial-gradient(700px 420px at 15% -5%, rgba(167, 139, 250, .28), transparent 60%), radial-gradient(600px 380px at 90% 0%, rgba(96, 165, 250, .22), transparent 60%), radial-gradient(520px 420px at 50% 110%, rgba(244, 114, 182, .16), transparent 60%);
+  }
+  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background-color: var(--bg); background-image: var(--page-bg); background-attachment: fixed; color: var(--text); font-size: 15px; line-height: 1.5; overflow-x: hidden; }
+  header { background: transparent; color: var(--text); padding: 12px 12px 0; position: sticky; top: 0; z-index: 10; }
+  .nav-pill { display: flex; align-items: center; gap: 12px; background: var(--card); backdrop-filter: blur(14px) saturate(1.25); -webkit-backdrop-filter: blur(14px) saturate(1.25); border: 1px solid var(--border); border-radius: 999px; padding: 8px 10px 8px 16px; box-shadow: var(--shadow); }
+  .brand { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 700; white-space: nowrap; }
+  .brand .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px rgba(52, 211, 153, .2); flex: none; }
+  .nav-links { display: flex; gap: 2px; margin-left: auto; }
+  .nav-links a { color: var(--muted); text-decoration: none; font-size: 14px; padding: 6px 12px; border-radius: 999px; white-space: nowrap; }
+  .nav-links a:hover { background: rgba(167, 139, 250, .16); color: var(--text); }
   header h1 { margin: 0; font-size: 18px; }
   header p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
-  .head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .head-btns { display: flex; gap: 8px; align-items: center; }
   button { border: 1px solid var(--border); background: var(--card2); color: var(--text); border-radius: 10px; padding: 7px 12px; font-size: 14px; cursor: pointer; transition: background .15s ease, border-color .15s ease, transform .1s ease; }
   button:hover { border-color: var(--accent); }
@@ -39,15 +68,13 @@
   .toggle input { accent-color: var(--accent); }
   #versionLabel { border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; font-size: 12px; color: var(--accent); background: rgba(167, 139, 250, .12); }
   main { padding: 12px; max-width: 960px; margin: 0 auto; }
-  section { background: var(--card); border: 1px solid var(--border); border-radius: 18px; padding: 18px; margin-bottom: 14px; box-shadow: 0 4px 18px rgba(0, 0, 0, .35); }
+  section { background: var(--card); backdrop-filter: blur(14px) saturate(1.25); -webkit-backdrop-filter: blur(14px) saturate(1.25); border: 1px solid var(--border); border-radius: 20px; padding: 18px; margin-bottom: 14px; box-shadow: var(--shadow); scroll-margin-top: 92px; }
   section h2 { margin: 0 0 12px; font-size: 16px; display: flex; align-items: center; gap: 8px; }
   section h2::before { content: ""; width: 8px; height: 8px; border-radius: 3px; background: linear-gradient(135deg, #a78bfa, #60a5fa); flex: none; }
   .muted { color: var(--muted); font-size: 13px; }
   .status { display: inline-block; padding: 2px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }
   .status.on { background: var(--green-bg); color: var(--green); }
   .status.off { background: var(--red-bg); color: var(--red); }
-  .speed-line { font-size: 15px; margin: 8px 0; }
-  .speed-line b { color: var(--accent); }
   .nodes { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
   .node { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 13px; background: var(--card2); }
   .node b { display: block; font-size: 14px; }
@@ -88,7 +115,7 @@
   .traffic-big { text-align: center; border: 1px solid var(--border); border-radius: 10px; padding: 12px 4px; background: var(--card2); margin: 10px 0; }
   .traffic-big b { display: block; font-size: 28px; font-weight: 700; color: var(--accent); }
   .traffic-big span { font-size: 12px; color: var(--muted); }
-  .bar-wrap { height: 8px; border-radius: 999px; background: #0a0c18; overflow: hidden; margin: 8px 0; }
+  .bar-wrap { height: 8px; border-radius: 999px; background: var(--track); overflow: hidden; margin: 8px 0; }
   .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #8b5cf6, #60a5fa); width: 0%; transition: width .3s; }
   .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--blue-bg); color: var(--blue); white-space: nowrap; }
   .lat { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
@@ -98,7 +125,7 @@
   .lat.timeout { background: rgba(148, 163, 184, .15); color: var(--muted); }
   button.small { padding: 4px 10px; font-size: 12px; }
   button.danger { background: var(--red-bg); border-color: #7f1d1d; color: var(--red); }
-  pre.cmd { background: #0a0c18; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; margin: 8px 0; }
+  pre.cmd { background: var(--track); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; margin: 8px 0; }
   .gw-node { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .gw-node .grow { flex: 1; min-width: 140px; }
   /* Collapsible password card: hidden by default, tap to open */
@@ -113,10 +140,7 @@
   .node.tokyo-node { border-left-color: var(--purple); }
   /* Section titles: a touch more presence */
   section h2 { letter-spacing: .2px; }
-  .head-title { display: flex; align-items: center; gap: 8px; }
-  .head-title .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px rgba(52, 211, 153, .2); flex: none; }
-  .head-times { font-size: 11px; color: var(--muted); margin: 2px 0 0; }
-  .head-sub { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+  .head-sub { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; padding: 8px 4px 0; font-size: 12px; color: var(--muted); }
   .link-btn { background: none; border: none; color: var(--muted); font-size: 12px; padding: 4px 8px; text-decoration: underline; cursor: pointer; }
   /* Routing categories: collapsible groups with a count in the header */
   details.route-cat { border: 1px solid var(--border); border-radius: 10px; background: var(--card2); margin: 6px 0; overflow: hidden; }
@@ -140,10 +164,10 @@
   /* Phone (<=600px): tighter spacing, stacked node cards, full-width forms */
   @media (max-width: 600px) {
     body { font-size: 14px; }
-    header { padding: 10px 12px; }
-    header::before { margin: -10px -12px 10px; }
-    header h1 { font-size: 17px; }
-    .head-times { font-size: 11px; }
+    header { padding: 8px 8px 0; }
+    .nav-pill { flex-wrap: wrap; border-radius: 20px; }
+    .nav-links { display: none; }
+    .brand { font-size: 16px; }
     .head-sub { margin-top: 4px; }
     .head-btns { width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
     .head-btns button { padding: 6px 10px; font-size: 13px; }
@@ -167,29 +191,77 @@
     details.pw-details summary { padding: 12px 14px; }
     details.pw-details .pw-body { padding: 0 14px 14px; }
   }
+  /* Overview stat cards (glass, like the reference dashboard) */
+  .overview { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; align-items: start; }
+  .ov-card { margin-bottom: 0; }
+  .ov-label { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; margin-bottom: 10px; }
+  .ov-dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, #a78bfa, #60a5fa); flex: none; }
+  .ov-dot.blue { background: linear-gradient(135deg, #60a5fa, #34d399); }
+  .ov-dot.green { background: linear-gradient(135deg, #34d399, #a3e635); }
+  .ov-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ov-speed { font-size: 15px; margin: 10px 0 4px; }
+  .ov-speed b { color: var(--accent); font-size: 18px; }
+  @media (max-width: 900px) { .overview { grid-template-columns: 1fr; } }
   footer { text-align: center; color: var(--muted); font-size: 12px; padding: 8px 0 20px; }
 </style>
 </head>
 <body>
+<script>try{var t=localStorage.getItem("mi8-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
 <header>
-  <div class="head-row">
-    <div>
-      <h1 class="head-title"><span class="dot"></span>小米8 监控面板</h1>
-      <p class="head-times"><span id="updated">未刷新</span><span id="serverTime" class="muted"></span></p>
-    </div>
+  <div class="nav-pill">
+    <div class="brand"><span class="dot"></span>小米8 监控面板</div>
+    <nav class="nav-links">
+      <a href="#proxySection">代理</a>
+      <a href="#routingSection">分流规则</a>
+      <a href="#aghSection">广告拦截</a>
+    </nav>
     <div class="head-btns">
-      <span id="versionLabel" class="muted">v…</span>
+      <span id="versionLabel">v…</span>
+      <button id="themeBtn" title="切换浅色 / 深色">浅色</button>
       <button id="updateBtn">在线更新</button>
       <button id="refreshBtn">刷新</button>
     </div>
   </div>
   <div class="head-sub">
     <label class="toggle"><input type="checkbox" id="autoToggle" checked> 自动刷新 30 秒</label>
+    <span id="updated">未刷新</span><span id="serverTime" class="muted"></span>
     <span id="updateMsg" class="muted"></span>
   </div>
 </header>
 
 <main>
+  <div class="overview">
+    <section class="ov-card">
+      <div class="ov-label"><span class="ov-dot"></span>网关状态</div>
+      <div class="ov-status"><span id="xrayStatus" class="status off">未知</span> <span id="lastActivity" class="muted"></span></div>
+      <div class="ov-speed">实时网速 <b id="speedDown">--</b> ↓ · <b id="speedUp">--</b> ↑</div>
+      <div id="proxyErr" class="muted"></div>
+    </section>
+    <section class="ov-card">
+      <div class="ov-label"><span class="ov-dot blue"></span>剩余流量</div>
+      <div class="row">
+        <input type="password" id="trafficSub" autocomplete="off" placeholder="粘贴订阅链接">
+        <button class="primary" id="trafficBtn">查询</button>
+        <button id="trafficSaveBtn">保存并自动更新</button>
+        <button id="trafficChangeBtn" style="display:none">更换订阅链接</button>
+      </div>
+      <p class="muted">保存后订阅链接会存在小米8上，用于自动更新用量。点“查询”只拉取一次，不保存。</p>
+      <div id="trafficErr"></div>
+      <div id="trafficResult" style="display:none">
+        <div class="traffic-big"><b id="trafficRemain">-</b><span>剩余流量</span></div>
+        <div class="bar-wrap"><div class="bar-fill" id="trafficBar"></div></div>
+        <div class="muted" id="trafficDetail"></div>
+        <div class="muted" id="trafficUpdated"></div>
+        <button id="trafficRefreshBtn">立即刷新</button>
+      </div>
+    </section>
+    <section class="ov-card">
+      <div class="ov-label"><span class="ov-dot green"></span>广告拦截</div>
+      <div class="stat-grid" id="aghStats"><p class="muted">连接 AGH 后显示今日拦截统计。</p></div>
+      <a href="#aghSection" class="muted">去连接 AGH ›</a>
+    </section>
+  </div>
+
   <section id="pwSection" style="padding:0">
     <details class="pw-details">
       <summary>面板密码 <span class="chev">改密码 ›</span></summary>
@@ -207,25 +279,7 @@
 
   <section id="proxySection">
     <h2>代理（网关 Xray）</h2>
-    <div>状态：<span id="xrayStatus" class="status off">未知</span> <span id="proxyErr" class="muted"></span> <span id="lastActivity" class="muted"></span></div>
-    <div class="speed-line">实时网速 <b id="speedDown">--</b> ↓ · <b id="speedUp">--</b> ↑</div>
     <div class="nodes" id="nodeList"></div>
-    <h3 style="font-size:14px;margin:12px 0 6px">剩余流量</h3>
-    <div class="row">
-      <input type="password" id="trafficSub" autocomplete="off" placeholder="粘贴订阅链接">
-      <button class="primary" id="trafficBtn">查询</button>
-      <button id="trafficSaveBtn">保存并自动更新</button>
-      <button id="trafficChangeBtn" style="display:none">更换订阅链接</button>
-    </div>
-    <p class="muted">保存后订阅链接会存在小米8上，用于自动更新用量。点“查询”只拉取一次，不保存。</p>
-    <div id="trafficErr"></div>
-    <div id="trafficResult" style="display:none">
-      <div class="traffic-big"><b id="trafficRemain">-</b><span>剩余流量</span></div>
-      <div class="bar-wrap"><div class="bar-fill" id="trafficBar"></div></div>
-      <div class="muted" id="trafficDetail"></div>
-      <div class="muted" id="trafficUpdated"></div>
-      <button id="trafficRefreshBtn">立即刷新</button>
-    </div>
     <div class="counts" id="countList"></div>
     <h3 style="font-size:14px;margin:12px 0 6px">网关节点</h3>
     <div id="gwNodes"><p class="muted">加载中…</p></div>
@@ -329,7 +383,6 @@
         <button id="aghDisconnectBtn">断开</button>
         <a href="http://192.168.5.200:18080" target="_blank" rel="noopener">打开 AGH 管理页面</a>
       </div>
-      <div class="stat-grid" id="aghStats"></div>
       <h3 style="font-size:14px;margin:12px 0 6px">拦截最多的域名</h3>
       <ol class="top-list" id="topBlocked"></ol>
       <h3 style="font-size:14px;margin:12px 0 6px">查询最多的域名</h3>
@@ -370,6 +423,28 @@
       return r;
     });
   };
+
+  // Theme: light / dark, stored in localStorage, applied to <html>.
+  var THEME_KEY = "mi8-theme";
+  function applyTheme(t) {
+    document.documentElement.setAttribute("data-theme", t);
+    var btn = document.getElementById("themeBtn");
+    if (btn) btn.textContent = (t === "light") ? "深色" : "浅色";
+  }
+  function initTheme() {
+    var t = "dark";
+    try {
+      var saved = localStorage.getItem(THEME_KEY);
+      if (saved === "light" || saved === "dark") t = saved;
+    } catch (e) {}
+    applyTheme(t);
+  }
+  function toggleTheme() {
+    var cur = document.documentElement.getAttribute("data-theme") || "dark";
+    var next = (cur === "light") ? "dark" : "light";
+    try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+    applyTheme(next);
+  }
 
   function fmtTime(s) {
     return s || "";
@@ -1944,6 +2019,8 @@
     }
   } catch (e) { trafficSub = null; }
 
+  initTheme();
+  document.getElementById("themeBtn").addEventListener("click", toggleTheme);
   loadVersion();
   refreshAll();
   loadRouting();
