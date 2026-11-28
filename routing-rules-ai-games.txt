@@ -181,6 +181,8 @@ roblox.com,proxy
 steamcontent.com,direct
 steamusercontent.com,direct
 epicgames-download.com,direct
+akamaihd.net,direct
+akamaized.net,direct
 
 # ===== 国内服务 → 直连（写死，不靠 geo 名单）=====
 weixin.qq.com,direct
