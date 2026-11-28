@@ -170,7 +170,7 @@ for c in "$HOME_DIR/AdGuardHome.yaml" "$HOME_DIR/.config/AdGuardHome/AdGuardHome
 done
 if [ -n "$AGHCFG" ]; then
   info "AGH config: $AGHCFG"
-  if grep -A5 "^dhcp:" "$AGHCFG" 2>/dev/null | grep -q "enabled:[[:space:]]*false"; then ok "AGH dhcp.enabled=false"; else warn "AGH dhcp.enabled not confirmed false"; fi
+  if awk '/^ *dhcp:/{in_dhcp=1; next} /^[^ ]/{in_dhcp=0} in_dhcp && /enabled:[[:space:]]*false/{found=1; exit} END{exit !found}' "$AGHCFG" 2>/dev/null; then ok "AGH dhcp.enabled=false"; else warn "AGH dhcp.enabled not confirmed false"; fi
   if grep -q "parental_enabled: false" "$AGHCFG" 2>/dev/null; then ok "AGH parental_enabled=false"; else warn "AGH parental_enabled not false"; fi
   if grep -q "safebrowsing_enabled: false" "$AGHCFG" 2>/dev/null; then ok "AGH safebrowsing_enabled=false"; else warn "AGH safebrowsing_enabled not false"; fi
 else
