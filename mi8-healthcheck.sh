@@ -94,7 +94,7 @@ if [ -x "$XRAY" ] && [ -f "$GWCFG" ]; then
 else
   fail "xray binary or config-gw.json missing"
 fi
-if [ "$(sysctl -n net.ipv4.ip_forward 2>/dev/null)" = "1" ]; then
+if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" = "1" ]; then
   ok "ip_forward=1"
 else
   fail "ip_forward != 1"
@@ -138,7 +138,7 @@ echo ""
 
 # ---------- AdGuard Home ----------
 echo "--- AdGuard Home ---"
-if python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3); q=b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05baidu\x03com\x00\x00\x01\x00\x01'; s.sendto(q, ('127.0.0.1', 53)); d,_=s.recvfrom(512); raise SystemExit(0 if len(d)>12 else 1)" 2>/dev/null; then
+if python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); q=b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05baidu\x03com\x00\x00\x01\x00\x01'; s.sendto(q, ('127.0.0.1', 53)); d,_=s.recvfrom(512); raise SystemExit(0 if len(d)>12 else 1)" 2>/dev/null; then
   ok "AGH answers DNS query for baidu.com"
 else
   fail "AGH did not answer DNS query for baidu.com"
@@ -149,7 +149,7 @@ for c in "$HOME_DIR/AdGuardHome.yaml" "$HOME_DIR/.config/AdGuardHome/AdGuardHome
 done
 if [ -n "$AGHCFG" ]; then
   info "AGH config: $AGHCFG"
-  if grep -A2 "^dhcp:" "$AGHCFG" 2>/dev/null | grep -q "enabled: false"; then ok "AGH dhcp.enabled=false"; else warn "AGH dhcp.enabled not confirmed false"; fi
+  if grep -A5 "^dhcp:" "$AGHCFG" 2>/dev/null | grep -q "enabled:[[:space:]]*false"; then ok "AGH dhcp.enabled=false"; else warn "AGH dhcp.enabled not confirmed false"; fi
   if grep -q "parental_enabled: false" "$AGHCFG" 2>/dev/null; then ok "AGH parental_enabled=false"; else warn "AGH parental_enabled not false"; fi
   if grep -q "safebrowsing_enabled: false" "$AGHCFG" 2>/dev/null; then ok "AGH safebrowsing_enabled=false"; else warn "AGH safebrowsing_enabled not false"; fi
 else
@@ -203,10 +203,14 @@ for f in agh.sh gateway.sh mi8-mem-watch.sh mi8-dashboard.sh cloudflared-tunnel.
   fi
 done
 if [ -f "$HOME_DIR/restart-gw.sh" ]; then
-  if grep -q "config-g" "$HOME_DIR/restart-gw.sh" && ! grep -q 'pkill -f "config-gw.json"' "$HOME_DIR/restart-gw.sh"; then
+  # An ACTIVE (non-comment) bare pkill means the old version. The fixed
+  # version mentions pkill only in a comment, so strip comment lines first.
+  if grep -v "^[[:space:]]*#" "$HOME_DIR/restart-gw.sh" | grep -q 'pkill -f "config-gw.json"'; then
+    warn "restart-gw.sh contains an ACTIVE bare pkill (old version)"
+  elif grep -q "PATTERN=" "$HOME_DIR/restart-gw.sh"; then
     ok "restart-gw.sh is the fixed version (PID kill, no bare pkill)"
   else
-    warn "restart-gw.sh may be the OLD version (check for bare pkill)"
+    warn "restart-gw.sh version unclear"
   fi
 else
   fail "restart-gw.sh missing"
@@ -232,8 +236,10 @@ echo ""
 
 # ---------- Certificates ----------
 echo "--- Certificates ---"
+OPENSSL_BIN="/data/data/com.termux/files/usr/bin/openssl"
+[ -x "$OPENSSL_BIN" ] || OPENSSL_BIN="openssl"
 if [ -f "$HOME_DIR/.acme.sh/dns.1006.ccwu.cc_ecc/dns.1006.ccwu.cc.cer" ]; then
-  info "ZeroSSL cert: $(openssl x509 -in "$HOME_DIR/.acme.sh/dns.1006.ccwu.cc_ecc/dns.1006.ccwu.cc.cer" -noout -enddate 2>/dev/null)"
+  info "ZeroSSL cert: $($OPENSSL_BIN x509 -in "$HOME_DIR/.acme.sh/dns.1006.ccwu.cc_ecc/dns.1006.ccwu.cc.cer" -noout -enddate 2>/dev/null)"
 else
   warn "ZeroSSL cert file not found at expected path"
 fi
