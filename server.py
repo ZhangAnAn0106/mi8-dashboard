@@ -173,7 +173,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -2326,8 +2326,16 @@ LOGIN_HTML = """<!DOCTYPE html>
   @keyframes barGlow { 0%, 100% { box-shadow: 0 0 0 rgba(var(--accent-rgb), 0); } 50% { box-shadow: 0 0 12px rgba(var(--accent-rgb), .55); } }
   @keyframes errShake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
   @keyframes bgDrift { 0%, 100% { background-position: 0% 0%; } 50% { background-position: 100% 100%; } }
-  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #0c0e1d; background-image: radial-gradient(600px 400px at 20% 10%, rgba(var(--accent-rgb), .14), transparent 60%), radial-gradient(500px 350px at 85% 90%, rgba(96, 165, 250, .10), transparent 60%); background-size: 120% 120%; animation: bgDrift 18s ease-in-out infinite; color: #e8eaf6; font-size: 15px; line-height: 1.5; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
-  .card { width: 100%; max-width: 380px; background: rgba(23, 27, 49, .78); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid #2d3454; border-radius: 20px; padding: 28px 24px 22px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); animation: fadeUp .45s ease-out both; }
+  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #0c0e1d; background-image: radial-gradient(600px 400px at 20% 10%, rgba(var(--accent-rgb), .14), transparent 60%), radial-gradient(500px 350px at 85% 90%, rgba(96, 165, 250, .10), transparent 60%); background-size: 120% 120%; animation: bgDrift 18s ease-in-out infinite; color: #e8eaf6; font-size: 15px; line-height: 1.5; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; overflow: hidden; }
+  /* Floating background orbs (follow the accent color) */
+  .orb { position: fixed; border-radius: 50%; filter: blur(70px); pointer-events: none; z-index: 0; }
+  .orb1 { width: 340px; height: 340px; left: -80px; top: -60px; background: rgba(var(--accent-rgb), .45); animation: orbFloat1 16s ease-in-out infinite; }
+  .orb2 { width: 300px; height: 300px; right: -60px; bottom: -40px; background: rgba(96, 165, 250, .35); animation: orbFloat2 20s ease-in-out infinite; }
+  @keyframes orbFloat1 { 0%, 100% { transform: translate(0, 0) scale(1); } 50% { transform: translate(60px, 90px) scale(1.15); } }
+  @keyframes orbFloat2 { 0%, 100% { transform: translate(0, 0) scale(1.1); } 50% { transform: translate(-70px, -80px) scale(.95); } }
+  html[data-theme="light"] .orb1 { background: rgba(var(--accent-rgb), .32); }
+  html[data-theme="light"] .orb2 { background: rgba(96, 165, 250, .26); }
+  .card { width: 100%; max-width: 380px; background: rgba(23, 27, 49, .78); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid #2d3454; border-radius: 20px; padding: 28px 24px 22px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); animation: fadeUp .45s ease-out both; position: relative; z-index: 1; }
   .bar { width: 48px; height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--accent), var(--accent-deep)); margin-bottom: 16px; animation: barGlow 2.4s ease-in-out infinite; }
   h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; letter-spacing: .5px; }
   p.sub { margin: 0 0 20px; font-size: 13px; color: #94a3b8; }
@@ -2356,6 +2364,8 @@ LOGIN_HTML = """<!DOCTYPE html>
 </style>
 </head>
 <body>
+<div class="orb orb1"></div>
+<div class="orb orb2"></div>
 <div class="card">
   <div class="bar"></div>
   <h1>小米8 监控面板</h1>

@@ -197,14 +197,28 @@
   }
   /* Overview stat cards (glass, like the reference dashboard) */
   .overview { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
-  .ov-card { margin-bottom: 0; display: flex; flex-direction: column; }
-  .ov-label { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; margin-bottom: 10px; }
+  .ov-card { margin-bottom: 0; display: flex; flex-direction: column; padding: 18px 18px 16px; position: relative; overflow: hidden; }
+  .ov-card::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, var(--accent), transparent); }
+  .ov-card.ov-traffic::before { background: linear-gradient(90deg, #60a5fa, transparent); }
+  .ov-card.ov-agh::before { background: linear-gradient(90deg, #34d399, transparent); }
+  .ov-label { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; margin-bottom: 12px; }
   .ov-dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--accent-deep)); flex: none; }
   .ov-dot.blue { background: linear-gradient(135deg, #60a5fa, #34d399); }
   .ov-dot.green { background: linear-gradient(135deg, #34d399, #a3e635); }
+  .ov-body { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 8px; min-height: 0; }
   .ov-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .ov-speed { font-size: 15px; margin: 10px 0 4px; }
-  .ov-speed b { color: var(--accent); font-size: 18px; }
+  .ov-hero { font-size: 32px; font-weight: 800; line-height: 1.15; letter-spacing: -.5px; }
+  .ov-hero b { color: var(--accent); }
+  .ov-agh .ov-hero b { color: var(--green); }
+  .ov-hero .ov-unit { font-size: 14px; color: var(--muted); font-weight: 600; letter-spacing: 0; }
+  .ov-sub { font-size: 13px; color: var(--muted); }
+  .ov-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; padding: 8px 0; }
+  .ov-empty-icon { color: var(--green); opacity: .85; line-height: 0; }
+  .agh-connect-btn { display: inline-block; padding: 8px 16px; border: 1px solid var(--green); color: var(--green); border-radius: 999px; font-size: 14px; font-weight: 600; text-decoration: none; }
+  .sub-details { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 4px; }
+  .sub-details summary { cursor: pointer; font-size: 13px; color: var(--muted); list-style: none; }
+  .sub-details summary::-webkit-details-marker { display: none; }
+  .sub-details .row { margin-top: 10px; }
   @media (max-width: 900px) { .overview { grid-template-columns: 1fr; } }
   /* Accent swatches (theme color picker) */
   .swatch { width: 30px; height: 30px; border-radius: 50%; border: 2px solid transparent; background: var(--sw); padding: 0; cursor: pointer; flex: none; }
@@ -239,34 +253,49 @@
 
 <main>
   <div class="overview">
-    <section class="ov-card">
+    <section class="ov-card ov-gw">
       <div class="ov-label"><span class="ov-dot"></span>网关状态</div>
-      <div class="ov-status"><span id="xrayStatus" class="status off">未知</span> <span id="lastActivity" class="muted"></span></div>
-      <div class="ov-speed">实时网速 <b id="speedDown">--</b> ↓ · <b id="speedUp">--</b> ↑</div>
-      <div id="proxyErr" class="muted"></div>
+      <div class="ov-body">
+        <div class="ov-status"><span id="xrayStatus" class="status off">未知</span> <span id="lastActivity" class="muted"></span></div>
+        <div class="ov-hero"><b id="speedDown">--</b> <span class="ov-unit">↓</span> · <b id="speedUp">--</b> <span class="ov-unit">↑</span></div>
+        <div class="ov-sub">实时网速</div>
+        <div id="proxyErr" class="muted"></div>
+      </div>
     </section>
-    <section class="ov-card">
+    <section class="ov-card ov-traffic">
       <div class="ov-label"><span class="ov-dot blue"></span>剩余流量</div>
-      <div class="row">
-        <input type="password" id="trafficSub" autocomplete="off" placeholder="粘贴订阅链接">
-        <button class="primary" id="trafficBtn">查询</button>
-        <button id="trafficSaveBtn">保存并自动更新</button>
-        <button id="trafficChangeBtn" style="display:none">更换订阅链接</button>
-      </div>
-      <p class="muted">保存后订阅链接会存在小米8上，用于自动更新用量。点“查询”只拉取一次，不保存。</p>
-      <div id="trafficErr"></div>
-      <div id="trafficResult" style="display:none">
-        <div class="traffic-big"><b id="trafficRemain">-</b><span>剩余流量</span></div>
-        <div class="bar-wrap"><div class="bar-fill" id="trafficBar"></div></div>
-        <div class="muted" id="trafficDetail"></div>
-        <div class="muted" id="trafficUpdated"></div>
-        <button id="trafficRefreshBtn">立即刷新</button>
+      <div class="ov-body">
+        <div id="trafficErr"></div>
+        <div id="trafficResult" style="display:none">
+          <div class="ov-hero"><b id="trafficRemain">-</b></div>
+          <div class="ov-sub">剩余流量</div>
+          <div class="bar-wrap"><div class="bar-fill" id="trafficBar"></div></div>
+          <div class="muted" id="trafficDetail"></div>
+          <div class="muted" id="trafficUpdated"></div>
+          <button id="trafficRefreshBtn">立即刷新</button>
+        </div>
+        <details class="sub-details">
+          <summary>订阅链接 ›</summary>
+          <div class="row">
+            <input type="password" id="trafficSub" autocomplete="off" placeholder="粘贴订阅链接">
+            <button class="primary" id="trafficBtn">查询</button>
+            <button id="trafficSaveBtn">保存并自动更新</button>
+            <button id="trafficChangeBtn" style="display:none">更换订阅链接</button>
+          </div>
+          <p class="muted">保存后订阅链接会存在小米8上，用于自动更新用量。点“查询”只拉取一次，不保存。</p>
+        </details>
       </div>
     </section>
-    <section class="ov-card">
+    <section class="ov-card ov-agh">
       <div class="ov-label"><span class="ov-dot green"></span>广告拦截</div>
-      <div class="stat-grid" id="aghStats"><p class="muted">连接 AGH 后显示今日拦截统计。</p></div>
-      <a href="#aghSection" class="muted">去连接 AGH ›</a>
+      <div class="ov-body">
+        <div id="aghStats"></div>
+        <div class="ov-empty" id="aghEmpty">
+          <div class="ov-empty-icon"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5l8-3z"/><path d="M9 12l2 2 4-4"/></svg></div>
+          <div class="ov-sub">连接 AGH 后显示今日拦截统计</div>
+          <a href="#aghSection" class="agh-connect-btn">去连接 AGH ›</a>
+        </div>
+      </div>
     </section>
   </div>
 
@@ -1394,14 +1423,19 @@
     var pctText = (typeof pct === "number" && isFinite(pct)) ? pct.toFixed(1) + "%" : "—";
     var sg = document.getElementById("aghStats");
     sg.innerHTML = "";
-    [["总查询", fmtNum(total)], ["已拦截", fmtNum(blocked)], ["拦截率", pctText]].forEach(function (pair) {
-      var div = document.createElement("div");
-      div.className = "stat";
-      var b = document.createElement("b"); b.textContent = pair[1];
-      var s = document.createElement("span"); s.textContent = pair[0];
-      div.appendChild(b); div.appendChild(s);
-      sg.appendChild(div);
-    });
+    var empty = document.getElementById("aghEmpty");
+    if (empty) empty.style.display = "none";
+    var hero = document.createElement("div");
+    hero.className = "ov-hero";
+    var hb = document.createElement("b"); hb.textContent = fmtNum(blocked);
+    hero.appendChild(hb);
+    var hu = document.createElement("span"); hu.className = "ov-unit"; hu.textContent = " 次拦截";
+    hero.appendChild(hu);
+    sg.appendChild(hero);
+    var sub = document.createElement("div");
+    sub.className = "ov-sub";
+    sub.textContent = "今日总查询 " + fmtNum(total) + " · 拦截率 " + pctText;
+    sg.appendChild(sub);
 
     // Defensive fallback: accept the raw AGH shapes too, in case the
     // server ever passes them through unchanged (object map, array of
