@@ -6,6 +6,9 @@
 # autostart scripts, DDNS AAAA, certificates.
 # Read-only: it changes nothing, only reports.
 # Run as root: su -c 'sh /data/data/com.termux/files/home/mi8-healthcheck.sh'
+# NOTE: root's PATH lacks Termux bin, so python3 would not be found.
+# Export it up front so the python-based DNS tests can run.
+export PATH=/data/data/com.termux/files/usr/bin:/system/bin:/system/xbin:$PATH
 
 PASS=0
 FAIL=0
