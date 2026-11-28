@@ -229,6 +229,7 @@
     </div>
     <div class="row" style="margin:6px 0">
       <button id="gwRestartBtn">重启网关</button>
+      <button id="gwPingBtn">测延时</button>
     </div>
     <div id="gwMsg"></div>
     <h3 style="font-size:14px;margin:12px 0 6px">从订阅选节点</h3>
@@ -631,6 +632,7 @@
   // The subscription node list is fetched ONLY when the user presses
   // 拉取订阅节点 — never on page load or by the 30s auto-refresh.
   var gwState = null; // last /api/gateway response
+  var gwLatency = {}; // tag -> last measured gateway latency ms (session-only)
 
   function escHtml(s) {
     return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -712,6 +714,11 @@
           builtin.title = "内置节点不能删除";
           div.appendChild(builtin);
         }
+        // Gateway latency (v1.8.8): show the last measured value for
+        // this node, if the user has pressed 测延时 this session.
+        if (ob.protocol === "vless" && typeof gwLatency[ob.tag] === "number") {
+          div.appendChild(latencyBadge(gwLatency[ob.tag]));
+        }
         box.appendChild(div);
       });
       if (!d.outbounds || !d.outbounds.length) {
@@ -719,6 +726,37 @@
       }
     }).catch(function () {
       document.getElementById("gwNodes").innerHTML = '<p class="muted">连不上本机面板接口。</p>';
+    });
+  }
+
+  // Gateway latency test (v1.8.8): same TCP-connect timing as the
+  // subscription list, but for the nodes already in the gateway. Only
+  // VLESS nodes have an address to ping; direct/blocked are built-in
+  // and skipped. Results are kept in gwLatency (session-only) and shown
+  // inline; the gateway order is NOT re-sorted.
+  function testGatewayLatency() {
+    var btn = document.getElementById("gwPingBtn");
+    if (!gwState || !gwState.ok) return;
+    var nodes = (gwState.outbounds || []).filter(function (ob) {
+      return ob.protocol === "vless" && ob.address && ob.port;
+    });
+    if (!nodes.length) return;
+    btn.disabled = true;
+    btn.textContent = "测速中…";
+    var targets = nodes.map(function (ob) { return { address: ob.address, port: ob.port }; });
+    fetch("/api/nodes/ping", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nodes: targets })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      btn.disabled = false;
+      btn.textContent = "测延时";
+      if (!d.ok || !Array.isArray(d.results) || d.results.length !== nodes.length) return;
+      nodes.forEach(function (ob, i) { gwLatency[ob.tag] = d.results[i]; });
+      loadGateway();
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = "测延时";
     });
   }
 
@@ -1519,6 +1557,8 @@
   document.getElementById("gwRestartBtn").addEventListener("click", function () {
     restartGateway(this);
   });
+
+  document.getElementById("gwPingBtn").addEventListener("click", testGatewayLatency);
 
   document.getElementById("aghRestartBtn").addEventListener("click", function () {
     restartAgh(this);
