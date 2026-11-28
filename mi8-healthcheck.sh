@@ -1,8 +1,10 @@
 #!/bin/sh
 # mi8-healthcheck.sh — comprehensive Mi8 health check.
-# Checks: system resources, core processes, listening ports, gateway
-# (config test, iptables, ip_forward, oom protection), AGH (process +
-# live DNS query + config flags), panel HTTP, Cloudflare Tunnel,
+# Checks: system resources (+memory >90% warning), core processes,
+# keep-alive loops (the safety net — a dead loop means no auto-restart),
+# listening ports, gateway (config test, iptables, ip_forward, oom
+# protection incl. panel/cloudflared), AGH (process + live DNS query +
+# config flags), panel HTTP, Cloudflare Tunnel (log + end-to-end URL),
 # autostart scripts, DDNS AAAA, certificates.
 # Read-only: it changes nothing, only reports.
 # Run as root: su -c 'sh /data/data/com.termux/files/home/mi8-healthcheck.sh'
@@ -32,7 +34,14 @@ echo "--- System ---"
 info "uptime: $(uptime 2>/dev/null)"
 info "loadavg: $(cat /proc/loadavg 2>/dev/null)"
 if command -v free >/dev/null 2>&1; then
-  info "memory: $(free -m 2>/dev/null | awk 'NR==2{print $3"/"$2" MB used"}')"
+  MEM_LINE=$(free -m 2>/dev/null | awk 'NR==2{printf "%d %d %d", $3, $2, $3*100/$2}')
+  MEM_USED=$(echo "$MEM_LINE" | cut -d' ' -f1)
+  MEM_TOTAL=$(echo "$MEM_LINE" | cut -d' ' -f2)
+  MEM_PCT=$(echo "$MEM_LINE" | cut -d' ' -f3)
+  info "memory: $MEM_USED/$MEM_TOTAL MB used ($MEM_PCT%)"
+  if [ "$MEM_PCT" -gt 90 ]; then
+    warn "memory usage very high: $MEM_PCT% (unprotected processes may be killed)"
+  fi
 fi
 info "disk /data: $(df -h /data 2>/dev/null | awk 'NR==2{print $4" free of "$2}')"
 if [ -f /sys/class/power_supply/battery/capacity ]; then
@@ -86,6 +95,23 @@ for spec in "53:AGH DNS" "12346:gateway Xray" "12347:gateway local HTTP proxy" "
 done
 echo ""
 
+# ---------- Keep-alive loops ----------
+# The service.d scripts run a while-true loop that restarts their service.
+# If a loop itself is dead, the service has no safety net — this is how the
+# Tunnel died on 2026-11-28 and stayed dead until a manual restart.
+# (mi8-mem-watch.sh is only a boot launcher, no persistent loop to check;
+# its worker is already checked in Processes.)
+echo "--- Keep-alive loops ---"
+for spec in "service.d/gateway.sh:gateway loop" "service.d/cloudflared-tunnel.sh:cloudflared loop" "service.d/mi8-dashboard.sh:panel loop" "service.d/agh.sh:AGH loop"; do
+  pat=${spec%%:*}; name=${spec#*:}
+  if [ -n "$(pgrep -f "$pat" 2>/dev/null)" ]; then
+    ok "$name running"
+  else
+    fail "$name NOT running (service will not auto-restart)"
+  fi
+done
+echo ""
+
 # ---------- Gateway ----------
 echo "--- Gateway ---"
 if [ -x "$XRAY" ] && [ -f "$GWCFG" ]; then
@@ -129,6 +155,17 @@ done
 for p in $(pgrep -f "xray.*config-g[w]" 2>/dev/null); do
   adj=$(cat "/proc/$p/oom_score_adj" 2>/dev/null)
   if [ "$adj" = "-1000" ]; then ok "gateway Xray oom_score_adj=-1000"; else warn "gateway Xray oom_score_adj=$adj (expected -1000)"; fi
+done
+# Panel and cloudflared have no oom protection yet (unlike AGH/Xray), so
+# they can be killed under memory pressure. Report it so the fragility
+# is visible; the fix is to add them to mi8-memory-reserve.sh.
+for p in $(pgrep -f "mi8-dashboard/server.py" 2>/dev/null); do
+  adj=$(cat "/proc/$p/oom_score_adj" 2>/dev/null)
+  if [ "$adj" = "-1000" ]; then ok "mi8-dashboard oom_score_adj=-1000"; else warn "mi8-dashboard oom_score_adj=$adj (not protected, may be killed under memory pressure)"; fi
+done
+for p in $(pgrep -f "cloudflare[d].*tunnel run" 2>/dev/null); do
+  adj=$(cat "/proc/$p/oom_score_adj" 2>/dev/null)
+  if [ "$adj" = "-1000" ]; then ok "cloudflared oom_score_adj=-1000"; else warn "cloudflared oom_score_adj=$adj (not protected, may be killed under memory pressure)"; fi
 done
 if [ -f "$GWLOG" ]; then
   if tail -50 "$GWLOG" 2>/dev/null | grep -qi "fatal\|panic"; then
@@ -208,6 +245,26 @@ if [ -f "$CLOUDFLARED_LOG" ]; then
   fi
 else
   warn "cloudflared.log not found"
+fi
+# End-to-end Tunnel check: reach the public panel URL via the gateway
+# local proxy. 200/302 means the Tunnel path works; 1033 means the
+# Tunnel is not resolved (cloudflared down); 502 means the panel is not
+# responding through the Tunnel.
+if command -v curl >/dev/null 2>&1; then
+  TUN_CODE=$(https_proxy=http://127.0.0.1:12347 curl -s -o /dev/null -w "%{http_code}" --max-time 10 https://panel.0106.us.ci 2>/dev/null)
+  if [ "$TUN_CODE" = "200" ] || [ "$TUN_CODE" = "302" ]; then
+    ok "Tunnel URL https://panel.0106.us.ci reachable (HTTP $TUN_CODE)"
+  elif [ "$TUN_CODE" = "1033" ]; then
+    fail "Tunnel URL returns 1033 (tunnel not resolved - cloudflared down?)"
+  elif [ "$TUN_CODE" = "502" ]; then
+    fail "Tunnel URL returns 502 (panel not responding via tunnel)"
+  elif [ -z "$TUN_CODE" ]; then
+    warn "Tunnel URL check timed out / no response (may be transient)"
+  else
+    warn "Tunnel URL returns HTTP $TUN_CODE (expected 200/302)"
+  fi
+else
+  warn "curl not found, skipped Tunnel URL check"
 fi
 echo ""
 
