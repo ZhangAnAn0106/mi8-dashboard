@@ -221,18 +221,54 @@ echo ""
 
 # ---------- DDNS / IPv6 ----------
 echo "--- DDNS / IPv6 ---"
-IPV6=$(ip -6 addr show wlan0 2>/dev/null | awk '/inet6 240e/ {print $2}' | cut -d/ -f1 | head -1)
-info "Mi8 IPv6 (wlan0, 240e): ${IPV6:-not found}"
-RESOLVED=$(python3 -c "import socket; print([a[4][0] for a in socket.getaddrinfo('dns.1006.ccwu.cc', None, socket.AF_INET6)][0])" 2>/dev/null)
+# wlan0 usually has two global 240e addresses: a temporary privacy address
+# and the stable EUI-64 address that DDNS points to. List all of them and
+# identify the stable (non-temporary) one.
+IPV6_ALL=$(ip -6 addr show wlan0 2>/dev/null | awk '/inet6 240e/ {print $2}' | cut -d/ -f1)
+IPV6_STABLE=$(ip -6 addr show wlan0 2>/dev/null | awk '/inet6 240e/ && !/temporary/ {print $2}' | cut -d/ -f1 | head -1)
+info "Mi8 IPv6 (wlan0, 240e): $(echo $IPV6_ALL | tr '\n' ' ')"
+info "Mi8 stable IPv6 (non-temporary): ${IPV6_STABLE:-not found}"
+# Resolve via AGH on the LAN IP: the Mi8 system resolver is broken (it
+# points at 127.0.0.1, which AGH does not bind), so getaddrinfo fails.
+RESOLVED=$(python3 2>/dev/null <<'PYEOF'
+import socket, struct
+h = 'dns.1006.ccwu.cc'
+q = b'\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00' + b''.join(bytes([len(p)]) + p.encode() for p in h.split('.')) + b'\x00\x00\x1c\x00\x01'
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(5)
+s.sendto(q, ('192.168.5.200', 53))
+d, _ = s.recvfrom(2048)
+o = 12
+while d[o] != 0:
+    o += 1 + d[o]
+o += 5
+n = struct.unpack('>H', d[6:8])[0]
+r = ''
+for _ in range(n):
+    if d[o] & 0xC0 == 0xC0:
+        o += 2
+    else:
+        while d[o] != 0:
+            o += 1 + d[o]
+        o += 1
+    typ, cls, ttl, rdlen = struct.unpack('>HHIH', d[o:o+10])
+    o += 10
+    if typ == 28 and rdlen == 16:
+        r = socket.inet_ntop(socket.AF_INET6, d[o:o+16])
+        break
+    o += rdlen
+print(r)
+PYEOF
+)
 info "dns.1006.ccwu.cc -> ${RESOLVED:-unresolved}"
-if [ -n "$IPV6" ] && [ -n "$RESOLVED" ]; then
-  if [ "$RESOLVED" = "$IPV6" ]; then
-    ok "DDNS AAAA matches current IPv6"
+if [ -n "$RESOLVED" ] && [ -n "$IPV6_ALL" ]; then
+  if echo "$IPV6_ALL" | grep -qx "$RESOLVED"; then
+    ok "DDNS AAAA matches one of the Mi8 IPv6 addresses ($RESOLVED)"
   else
-    warn "DDNS AAAA ($RESOLVED) != current IPv6 ($IPV6)"
+    warn "DDNS AAAA ($RESOLVED) matches none of the Mi8 IPv6 addresses"
   fi
 elif [ -z "$RESOLVED" ]; then
-  warn "could not resolve dns.1006.ccwu.cc"
+  warn "could not resolve dns.1006.ccwu.cc via AGH (192.168.5.200)"
 fi
 echo ""
 
