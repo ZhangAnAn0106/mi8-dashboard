@@ -202,9 +202,9 @@ if [ -f "$CLOUDFLARED_LOG" ]; then
     ok "cloudflared log shows registered tunnel connection"
   else
     warn "cloudflared log has no 'Registered tunnel connection'"
-  fi
-  if tail -20 "$CLOUDFLARED_LOG" 2>/dev/null | grep -qi "error\|failed"; then
-    warn "cloudflared log tail contains error/failed"
+    if tail -20 "$CLOUDFLARED_LOG" 2>/dev/null | grep -qi "error\|failed"; then
+      warn "cloudflared log tail contains error/failed"
+    fi
   fi
 else
   warn "cloudflared.log not found"
