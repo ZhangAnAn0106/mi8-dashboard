@@ -106,6 +106,17 @@
   section h2 { letter-spacing: .2px; }
   .head-title { display: flex; align-items: center; gap: 8px; }
   .head-title .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px rgba(52, 211, 153, .2); flex: none; }
+  .head-times { font-size: 11px; color: var(--muted); margin: 2px 0 0; }
+  .head-sub { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+  .link-btn { background: none; border: none; color: var(--muted); font-size: 12px; padding: 4px 8px; text-decoration: underline; cursor: pointer; }
+  /* Current-node card: one prominent card for the node in use, plus a quiet standby line */
+  .current-node { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 12px; background: var(--card2); margin: 8px 0 4px; }
+  .current-node.aws-node { border-left-color: var(--blue); }
+  .current-node.tokyo-node { border-left-color: var(--purple); }
+  .current-node .cn-label { font-size: 11px; color: var(--muted); letter-spacing: .5px; }
+  .current-node b { display: block; font-size: 16px; margin: 2px 0; }
+  .current-node .cn-sub { color: var(--muted); font-size: 13px; }
+  .standby-line { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
   /* Tablet (601-1024px): two-column stat grids, rate card spans full width */
   @media (min-width: 601px) and (max-width: 1024px) {
     .counts { grid-template-columns: repeat(2, 1fr); }
@@ -117,7 +128,8 @@
     body { font-size: 14px; }
     header { padding: 10px 12px; }
     header h1 { font-size: 17px; }
-    header p { font-size: 11px; }
+    .head-times { font-size: 11px; }
+    .head-sub { margin-top: 4px; }
     .head-btns { width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
     .head-btns button { padding: 6px 10px; font-size: 13px; }
     .head-btns .toggle { font-size: 12px; }
@@ -148,17 +160,17 @@
   <div class="head-row">
     <div>
       <h1 class="head-title"><span class="dot"></span>小米8 监控面板</h1>
-      <p id="updated">未刷新</p>
-      <p id="serverTime" class="muted"></p>
+      <p class="head-times"><span id="updated">未刷新</span><span id="serverTime" class="muted"></span></p>
     </div>
     <div class="head-btns">
       <span id="versionLabel" class="muted">v…</span>
       <button id="updateBtn">在线更新</button>
-      <span id="updateMsg" class="muted"></span>
-      <label class="toggle"><input type="checkbox" id="autoToggle" checked> 自动刷新 30 秒</label>
       <button id="refreshBtn">刷新</button>
-      <button id="logoutBtn" style="display:none">退出登录</button>
     </div>
+  </div>
+  <div class="head-sub">
+    <label class="toggle"><input type="checkbox" id="autoToggle" checked> 自动刷新 30 秒</label>
+    <span id="updateMsg" class="muted"></span>
   </div>
 </header>
 
@@ -295,7 +307,7 @@
     <div id="aghRestartMsg"></div>
   </section>
 
-  <footer>小米8 · 192.168.5.200 · 请勿公开分享面板地址</footer>
+  <footer>小米8 · 192.168.5.200 · 请勿公开分享面板地址<br><button id="logoutBtn" class="link-btn" style="display:none">退出登录</button></footer>
 </main>
 
 <script>
@@ -341,17 +353,54 @@
       document.getElementById("proxyErr").textContent = d.log_lines ? ("日志共 " + d.log_lines + " 行") : "";
       document.getElementById("lastActivity").textContent = d.last_activity ? ("最近活动：" + d.last_activity) : "";
 
+      // Current node in use (replaces the two static node cards):
+      // a manual pin wins; otherwise the most recent proxied
+      // connection's route. The other node is shown as standby.
       var nl = document.getElementById("nodeList");
       nl.innerHTML = "";
-      (d.nodes || []).forEach(function (n) {
-        var div = document.createElement("div");
-        div.className = "node" + (String(n.tag || "").indexOf("东京") >= 0 ? " tokyo-node" : " aws-node");
-        var b = document.createElement("b"); b.textContent = n.tag;
-        var s1 = document.createElement("div"); s1.textContent = n.proto || "";
-        var s2 = document.createElement("div"); s2.textContent = n.host || "";
-        div.appendChild(b); div.appendChild(s1); div.appendChild(s2);
-        nl.appendChild(div);
-      });
+      var activeTag = null;
+      var activeMode = "自动均衡";
+      if (gwState && gwState.selection && gwState.selection.mode === "manual" && gwState.selection.tag) {
+        activeTag = gwState.selection.tag;
+        activeMode = "手动锁定";
+      } else {
+        var ents = d.entries || [];
+        for (var ei = 0; ei < ents.length; ei++) {
+          var rt = ents[ei].route;
+          if (rt === "日本-AWS01" || rt === "日本-东京02") { activeTag = rt; break; }
+        }
+      }
+      var nodes = d.nodes || [];
+      var counts = d.counts || {};
+      if (activeTag) {
+        var active = null;
+        nodes.forEach(function (n) { if (n.tag === activeTag) active = n; });
+        var card = document.createElement("div");
+        card.className = "current-node" + (activeTag.indexOf("东京") >= 0 ? " tokyo-node" : " aws-node");
+        var lab = document.createElement("div"); lab.className = "cn-label"; lab.textContent = "当前使用节点 · " + activeMode;
+        var b = document.createElement("b"); b.textContent = activeTag;
+        var sub = document.createElement("div"); sub.className = "cn-sub";
+        sub.textContent = (active ? ((active.proto || "") + (active.host ? " · " + active.host : "")) : "") +
+          " · 已走 " + (counts[activeTag] || 0) + " 条";
+        card.appendChild(lab); card.appendChild(b); card.appendChild(sub);
+        nl.appendChild(card);
+        var standby = nodes.filter(function (n) { return n.tag !== activeTag; });
+        standby.forEach(function (n) {
+          var line = document.createElement("div");
+          line.className = "standby-line";
+          line.textContent = "备用：" + n.tag + " · 已走 " + (counts[n.tag] || 0) + " 条";
+          nl.appendChild(line);
+        });
+      } else {
+        var auto = document.createElement("div");
+        auto.className = "current-node";
+        var lab2 = document.createElement("div"); lab2.className = "cn-label"; lab2.textContent = "当前使用节点 · 自动均衡";
+        var b2 = document.createElement("b"); b2.textContent = "暂无代理流量";
+        var sub2 = document.createElement("div"); sub2.className = "cn-sub";
+        sub2.textContent = nodes.map(function (n) { return n.tag; }).join(" / ") || "未见节点";
+        auto.appendChild(lab2); auto.appendChild(b2); auto.appendChild(sub2);
+        nl.appendChild(auto);
+      }
 
       var cl = document.getElementById("countList");
       cl.innerHTML = "";
@@ -508,8 +557,10 @@
   function fetchServerTime() {
     return fetch("/api/time").then(function (r) { return r.json(); }).then(function (d) {
       if (d && d.ok && d.now) {
-        document.getElementById("serverTime").textContent =
-          "小米8时间：" + d.now + (d.tz ? "（" + d.tz + "）" : "");
+        var t = String(d.now);
+        var sp = t.indexOf(" ");
+        if (sp >= 0) t = t.slice(sp + 1);
+        document.getElementById("serverTime").textContent = " · 小米8 " + t;
       }
     }).catch(function () {});
   }
@@ -1285,7 +1336,7 @@
     var p5 = fetchServerTime();
     Promise.all([p1, p2, p3, p4, p5]).then(function () {
       var now = new Date();
-      document.getElementById("updated").textContent = "上次刷新：" + now.toLocaleString("zh-CN");
+      document.getElementById("updated").textContent = "上次刷新 " + now.toLocaleTimeString("zh-CN", {hour12: false});
     });
   }
 
