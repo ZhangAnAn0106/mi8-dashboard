@@ -109,7 +109,12 @@
   .head-times { font-size: 11px; color: var(--muted); margin: 2px 0 0; }
   .head-sub { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
   .link-btn { background: none; border: none; color: var(--muted); font-size: 12px; padding: 4px 8px; text-decoration: underline; cursor: pointer; }
-  /* Current-node card: one prominent card for the node in use, plus a quiet standby line */
+  /* Routing categories: collapsible groups with a count in the header */
+  details.route-cat { border: 1px solid var(--border); border-radius: 10px; background: var(--card2); margin: 6px 0; overflow: hidden; }
+  details.route-cat summary { cursor: pointer; padding: 10px 12px; font-size: 14px; font-weight: 600; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  details.route-cat summary::-webkit-details-marker { display: none; }
+  details.route-cat .route-row { border: none; border-top: 1px solid var(--border); border-radius: 0; margin: 0; background: transparent; }
+  details.route-cat .route-row:first-of-type { border-top: 1px solid var(--border); }
   .current-node { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 12px; background: var(--card2); margin: 8px 0 4px; }
   .current-node.aws-node { border-left-color: var(--blue); }
   .current-node.tokyo-node { border-left-color: var(--purple); }
@@ -264,6 +269,11 @@
     <div class="row" id="routeSourceRow" style="display:none;margin-top:8px">
       <span class="muted">已保存来源：<span id="routeSourceHost"></span></span>
       <button id="routeRefetchBtn">重新拉取</button>
+    </div>
+    <div class="row" id="routeCatRow" style="display:none;margin-top:8px">
+      <span class="muted" id="routeCatSummary"></span>
+      <button class="small" id="routeExpandBtn">全部展开</button>
+      <button class="small" id="routeCollapseBtn">全部收起</button>
     </div>
     <div id="routeMsg"></div>
     <div id="routeList"><p class="muted">加载中…</p></div>
@@ -1166,25 +1176,52 @@
       box.innerHTML = "";
       if (!routeRules.length) {
         box.innerHTML = '<p class="muted">还没有自定义分流规则。</p>';
+        document.getElementById("routeCatRow").style.display = "none";
         return;
       }
+      // Group rules by category (first-appearance order); rules
+      // without a category go under 未分类.
+      var groups = {};
+      var order = [];
       routeRules.forEach(function (r) {
-        var div = document.createElement("div");
-        div.className = "node gw-node";
-        var grow = document.createElement("div");
-        grow.className = "grow";
-        var b = document.createElement("b"); b.textContent = r.domain || "-";
-        grow.appendChild(b);
-        var s1 = document.createElement("div");
-        s1.textContent = actionLabel(r.action) + (r.action === "node" && r.node_tag ? " · " + r.node_tag : "");
-        grow.appendChild(s1);
-        div.appendChild(grow);
-        var del = document.createElement("button");
-        del.className = "small danger";
-        del.textContent = "删除";
-        del.addEventListener("click", function () { removeRoutingRule(r.id, del); });
-        div.appendChild(del);
-        box.appendChild(div);
+        var cat = (r.category && String(r.category).trim()) || "未分类";
+        if (!groups[cat]) { groups[cat] = []; order.push(cat); }
+        groups[cat].push(r);
+      });
+      var catRow = document.getElementById("routeCatRow");
+      catRow.style.display = "";
+      document.getElementById("routeCatSummary").textContent =
+        "共 " + routeRules.length + " 条 · " + order.length + " 类";
+      order.forEach(function (cat) {
+        var det = document.createElement("details");
+        det.className = "route-cat";
+        var sum = document.createElement("summary");
+        var name = document.createElement("span");
+        name.textContent = cat;
+        var cnt = document.createElement("span");
+        cnt.className = "muted";
+        cnt.textContent = groups[cat].length + " 条";
+        sum.appendChild(name); sum.appendChild(cnt);
+        det.appendChild(sum);
+        groups[cat].forEach(function (r) {
+          var div = document.createElement("div");
+          div.className = "node gw-node route-row";
+          var grow = document.createElement("div");
+          grow.className = "grow";
+          var b = document.createElement("b"); b.textContent = r.domain || "-";
+          grow.appendChild(b);
+          var s1 = document.createElement("div");
+          s1.textContent = actionLabel(r.action) + (r.action === "node" && r.node_tag ? " · " + r.node_tag : "");
+          grow.appendChild(s1);
+          div.appendChild(grow);
+          var del = document.createElement("button");
+          del.className = "small danger";
+          del.textContent = "删除";
+          del.addEventListener("click", function () { removeRoutingRule(r.id, del); });
+          div.appendChild(del);
+          det.appendChild(div);
+        });
+        box.appendChild(det);
       });
     }).catch(function () {
       document.getElementById("routeList").innerHTML = '<p class="muted">连不上本机面板接口。</p>';
@@ -1258,8 +1295,12 @@
 
   function showRouteCounts(d) {
     // Shared result line for fetch / refetch counts.
+    if (d.note === "categories_updated") {
+      return "没有新规则，但更新了 " + (d.updated || 0) + " 条已有规则的分类（跳过重复 " + d.skipped_duplicate + " 条，无效 " + d.skipped_invalid + " 条），网关没有改动。";
+    }
     if (d.restarted) {
-      return "已导入 " + d.added + " 条，跳过重复 " + d.skipped_duplicate + " 条，无效 " + d.skipped_invalid + " 条，网关正在重启…";
+      var extra = (d.updated > 0) ? "，更新分类 " + d.updated + " 条" : "";
+      return "已导入 " + d.added + " 条" + extra + "，跳过重复 " + d.skipped_duplicate + " 条，无效 " + d.skipped_invalid + " 条，网关正在重启…";
     }
     if (d.note === "no_new_rules") {
       return "没有新规则可导入（跳过重复 " + d.skipped_duplicate + " 条，无效 " + d.skipped_invalid + " 条），网关没有改动。";
@@ -1438,6 +1479,12 @@
   document.getElementById("routeAddBtn").addEventListener("click", addRoutingRule);
   document.getElementById("routeFetchBtn").addEventListener("click", fetchRoutingSource);
   document.getElementById("routeRefetchBtn").addEventListener("click", refetchRoutingSource);
+  document.getElementById("routeExpandBtn").addEventListener("click", function () {
+    document.querySelectorAll("details.route-cat").forEach(function (d) { d.open = true; });
+  });
+  document.getElementById("routeCollapseBtn").addEventListener("click", function () {
+    document.querySelectorAll("details.route-cat").forEach(function (d) { d.open = false; });
+  });
 
   document.getElementById("updateBtn").addEventListener("click", function () {
     var btn = document.getElementById("updateBtn");

@@ -150,7 +150,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.8.4"
+VERSION = "1.8.5"
 
 # Local HTTP proxy inbound on the gateway Xray (added by
 # setup-gw-http-proxy.py). The panel routes its outbound fetches
@@ -1534,11 +1534,12 @@ def read_routing():
 
 
 def routing_add(domain, action, node_tag):
-    """Add one panel routing rule. Returns the usual restarted payload."""
+    """Add one panel routing rule. Returns the usual restarted payload.
+    Hand-added rules go under the 自定义 category."""
     cfg = _load_gw_config()
     if cfg is None:
         return {"ok": False, "error": "config_unreadable"}
-    rule = _validate_parsed_rule(domain, action, node_tag, _vless_tags(cfg))
+    rule = _validate_parsed_rule(domain, action, node_tag, _vless_tags(cfg), "自定义")
     if rule is None:
         return {"ok": False, "error": "bad_request"}
     rules = _load_panel_rules(cfg)
@@ -1620,7 +1621,30 @@ def _save_routing_source(url):
         return False
 
 
-def _validate_parsed_rule(domain, action, node_tag, vless_tags):
+def _clean_category(cat):
+    """Sanitize a routing-rule category label (max 20 chars)."""
+    if not isinstance(cat, str):
+        return None
+    c = cat.strip()
+    if not c or len(c) > 20:
+        return None
+    return c
+
+
+def _parse_category_header(line):
+    """Extract a category from a '# ===== NAME =====' section header
+    (e.g. '# ===== AI 服务 → 走代理 =====' -> 'AI 服务').
+    Returns None for non-header comment lines."""
+    if "=====" not in line:
+        return None
+    s = line.lstrip("#").strip().strip("=").strip()
+    for sep in ("→", "(", "（"):
+        if sep in s:
+            s = s.split(sep, 1)[0]
+    return s.strip() or None
+
+
+def _validate_parsed_rule(domain, action, node_tag, vless_tags, category=None):
     """Validate one parsed rule with the same rules as routing_add
     (domain, action, and node_tag when action is node). Accepts the
     Chinese action labels as well as the English ones. Returns the
@@ -1637,14 +1661,19 @@ def _validate_parsed_rule(domain, action, node_tag, vless_tags):
     rule = {"id": "r" + secrets.token_hex(6), "domain": d, "action": action}
     if action == "node":
         rule["node_tag"] = node_tag
+    cat = _clean_category(category)
+    if cat:
+        rule["category"] = cat
     return rule
 
 
 def _parse_rules_body(body):
-    """Parse a rules file body into raw (domain, action, node_tag)
-    tuples. JSON first (a list of rule objects, or {"rules": [...]}),
-    then plain text (one rule per line: domain,action[,node_tag];
-    blank lines and # comments ignored; Chinese action labels
+    """Parse a rules file body into raw (domain, action, node_tag,
+    category) tuples. JSON first (a list of rule objects, or
+    {"rules": [...]} — each item may carry a "category"), then plain
+    text (one rule per line: domain,action[,node_tag]; blank lines and
+    # comments ignored; '# ===== NAME =====' section headers set the
+    category for the rules that follow; Chinese action labels
     accepted). A line or item that is not a rule at all is kept as an
     invalid entry so the caller can count it."""
     text = body.decode("utf-8", errors="replace")
@@ -1661,56 +1690,76 @@ def _parse_rules_body(body):
         out = []
         for item in raw:
             if not isinstance(item, dict):
-                out.append((None, "", None))
+                out.append((None, "", None, None))
                 continue
             out.append((item.get("domain"), item.get("action"),
-                        item.get("node_tag")))
+                        item.get("node_tag"), item.get("category")))
         return out
     out = []
+    category = None
     for line in text.splitlines():
         line = line.strip()
-        if not line or line.startswith("#"):
+        if not line:
+            continue
+        if line.startswith("#"):
+            header = _parse_category_header(line)
+            if header:
+                category = header
             continue
         parts = [p.strip() for p in line.split(",")]
         if len(parts) < 2:
-            out.append((line, "", None))
+            out.append((line, "", None, None))
             continue
         domain, action = parts[0], parts[1]
         node_tag = parts[2] if len(parts) > 2 else None
-        out.append((domain, ROUTING_ACTION_CN.get(action, action), node_tag))
+        out.append((domain, ROUTING_ACTION_CN.get(action, action), node_tag, category))
     return out
 
 
 def _apply_routing_import(parsed):
     """Apply parsed rules in ONE validated write + ONE restart.
     Returns the counts payload. Zero new rules means no config
-    rewrite and no restart (note: no_new_rules)."""
+    rewrite and no restart (note: no_new_rules) — but a re-import
+    still refreshes the category of existing rules, so the panel
+    grouping stays current even when nothing is added."""
     cfg = _load_gw_config()
     if cfg is None:
         return {"ok": False, "error": "config_unreadable"}
     vless_tags = _vless_tags(cfg)
     rules = _load_panel_rules(cfg)
-    existing = {str(r.get("domain", "")).lower() for r in rules}
+    existing = {str(r.get("domain", "")).lower(): r for r in rules}
     added = 0
+    updated = 0
     skipped_duplicate = 0
     skipped_invalid = 0
     new_rules = []
-    for domain, action, node_tag in parsed:
-        rule = _validate_parsed_rule(domain, action, node_tag, vless_tags)
+    for domain, action, node_tag, category in parsed:
+        rule = _validate_parsed_rule(domain, action, node_tag, vless_tags, category)
         if rule is None:
             skipped_invalid += 1
             continue
-        if rule["domain"] in existing:
+        old = existing.get(rule["domain"])
+        if old is not None:
             skipped_duplicate += 1
+            cat = rule.get("category")
+            if cat and old.get("category") != cat:
+                old["category"] = cat
+                updated += 1
             continue
-        existing.add(rule["domain"])
+        existing[rule["domain"]] = rule
         new_rules.append(rule)
         added += 1
-    if added == 0:
+    if added == 0 and updated == 0:
         return {"ok": True, "added": 0,
                 "skipped_duplicate": skipped_duplicate,
                 "skipped_invalid": skipped_invalid,
                 "restarted": False, "note": "no_new_rules"}
+    if updated and not added:
+        _save_panel_rules(rules)
+        return {"ok": True, "added": 0, "updated": updated,
+                "skipped_duplicate": skipped_duplicate,
+                "skipped_invalid": skipped_invalid,
+                "restarted": False, "note": "categories_updated"}
     rules.extend(new_rules)
     _rebuild_panel_rules_in_config(cfg, rules)
     ok, detail = _write_gw_config_validated(cfg)
@@ -1718,7 +1767,7 @@ def _apply_routing_import(parsed):
         return {"ok": False, "error": "config_invalid", "detail": detail}
     _save_panel_rules(rules)
     restarted = _restart_gateway()
-    payload = {"ok": True, "added": added,
+    payload = {"ok": True, "added": added, "updated": updated,
                "skipped_duplicate": skipped_duplicate,
                "skipped_invalid": skipped_invalid,
                "restarted": restarted}
