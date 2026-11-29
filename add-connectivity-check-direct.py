@@ -10,6 +10,13 @@ rules = cfg.get("routing", {}).get("rules", [])
 domains = ["connectivitycheck.gstatic.com", "connectivitycheck.android.com"]
 
 for r in rules:
+    # Panel rules don't count: a panel direct rule for these domains
+    # would sit behind gstatic.com,proxy / android.com,proxy in the
+    # panel list and never match (first-match, domain: covers
+    # subdomains). Only a built-in rule placed before the panel rules
+    # fixes the WiFi check, so only built-ins count as "present".
+    if isinstance(r, dict) and r.get("panel_rule"):
+        continue
     d = r.get("domain", [])
     if isinstance(d, str):
         d = [d]
@@ -17,11 +24,20 @@ for r in rules:
         print("already present, nothing to do")
         sys.exit(0)
 
+# Insert at the end of the built-in rules, i.e. right before the first
+# panel rule (panel rules sit between the built-ins and the catch-all
+# balancer rule). Inserting before the catch-all would land behind the
+# panel gstatic.com,proxy / android.com,proxy rules and be shadowed.
 idx = None
 for i, r in enumerate(rules):
-    if "balancerTag" in r:
+    if isinstance(r, dict) and r.get("panel_rule"):
         idx = i
         break
+if idx is None:
+    for i, r in enumerate(rules):
+        if "balancerTag" in r:
+            idx = i
+            break
 if idx is None:
     idx = len(rules)
 
